@@ -1,6 +1,6 @@
 # CRFS IQ Spectrogram Converter
 
-Sister app of the CRFS IQ Recorder (same Sensorz look, light and dark theme, status bar). Current version: 1.7.0.
+Sister app of the CRFS IQ Recorder (same Sensorz look, light and dark theme, status bar). Current version: 1.7.1.
 
 Turns an IQ recording into a PNG. It reads every format the CRFS IQ Recorder can request from the sensor (since 1.7.0):
 
@@ -9,7 +9,7 @@ Turns an IQ recording into a PNG. It reads every format the CRFS IQ Recorder can
 | WAVE | `.wav` | Stereo, I on the left channel and Q on the right. Centre, bandwidth and receiver from the CRFS `meta` chunk. Mono files and ordinary audio are not supported. |
 | XDAT | `.xdat` with its `.xhdr` | The `.xhdr` the sensor writes beside the samples says how they are stored (int16 interleaved I/Q, little-endian, one channel) and gives the sample rate, centre, bandwidth, start time and sensor serial. Without the `.xhdr` the file is refused. Choosing or dropping the `.xhdr` or `.xmrk` converts its `.xdat`. |
 | NCP | `.ncp` | CRFS Node Communication Protocol packets. Each packet holds one block of int16 I/Q with its centre frequency, sample rate and start time; the blocks are joined in order. A gap between blocks, or a cut-short last packet, is reported in the log and under the file name; a file whose centre frequency or sample rate changes between blocks is refused. Checked on 16 real sensor recordings. |
-| HDF5 | `.h5`, `.hdf5` | An I/Q data set in the ITU-R SM.2117 layout (attribute `ITU-R data set class` = `I/Q`, with sampling and carrier frequency), including multi-sector recordings. Any other HDF5 layout is refused with a list of what the file holds. |
+| HDF5 | `.h5`, `.hdf5` | An I/Q data set in the ITU-R SM.2117 layout (attribute `ITU-R data set class` = `I/Q`, with sampling and carrier frequency), including multi-sector recordings and the flat `Channel_one.Real` / `Channel_one.Imag` members a Narda SignalShark writes (1.7.1; checked on a real 8 s SignalShark 3330 recording). Other data sets in the file (for example a spectrum) are ignored. Any other HDF5 layout is refused with a list of what the file holds. |
 
 A value the file does not state stays unknown (for example the absolute frequency axis); nothing is taken from the file name.
 

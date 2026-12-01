@@ -560,6 +560,26 @@ _MULTISECTOR = re.compile(r"^(?P<prefix>.*?)(?P<number>\d{10})$")
 _ITU_SCALES = {"<i2": INT16_SCALE, "<i4": INT32_SCALE, "<f4": 1.0}
 
 
+def _itu_channels(dtype):
+    """(channel, real key, imag key, real type, imag type) for each Channel_ member of an I/Q data set.
+
+    Rec. ITU-R SM.2117 nests Real and Imag inside each Channel_ member; some writers
+    (Narda SignalShark) store them as flat members named ``Channel_one.Real`` and
+    ``Channel_one.Imag``. The keys index a read slice down to the values.
+    """
+    out = []
+    for member in dtype.names:
+        if not member.startswith("Channel_"):
+            continue
+        inner = dtype.fields[member][0]
+        if inner.names is not None and tuple(inner.names[:2]) == ("Real", "Imag"):
+            out.append((member, (member, "Real"), (member, "Imag"), inner.fields["Real"][0], inner.fields["Imag"][0]))
+        elif member.endswith(".Real") and member[:-5] + ".Imag" in dtype.names:
+            imag = member[:-5] + ".Imag"
+            out.append((member[:-5], (member,), (imag,), inner, dtype.fields[imag][0]))
+    return out
+
+
 def _h5py():
     # Network shares and read-only folders refuse HDF5's lock file; reading needs no lock.
     os.environ.setdefault("HDF5_USE_FILE_LOCKING", "FALSE")
@@ -609,15 +629,14 @@ class _Hdf5Reader(IQReader):
         first = sets[0]
         if first.ndim != 1 or first.dtype.names is None:
             raise IQFileError(f"{name}: the I/Q data set {first.name} is not a one-dimensional compound data set.")
-        members = [m for m in first.dtype.names if m.startswith("Channel_")]
+        members = _itu_channels(first.dtype)
         if not members:
-            raise IQFileError(f"{name}: the I/Q data set {first.name} has no Channel_ member.")
-        channel = members[0]
-        inner = first.dtype.fields[channel][0]
-        if inner.names is None or tuple(inner.names[:2]) != ("Real", "Imag"):
-            raise IQFileError(f"{name}: {channel} does not hold Real and Imag values.")
-        base = inner.fields["Real"][0]
-        if base != inner.fields["Imag"][0] or base.str not in _ITU_SCALES:
+            raise IQFileError(
+                f"{name}: the I/Q data set {first.name} has no Channel_ member with Real and Imag values "
+                f"(members: {', '.join(first.dtype.names)})."
+            )
+        channel, self._real_key, self._imag_key, base, imag_base = members[0]
+        if base != imag_base or base.str not in _ITU_SCALES:
             raise IQFileError(f"{name}: {channel} stores {base}; ITU-R SM.2117 allows int16, int32 or float32.")
         self._scale = _ITU_SCALES[base.str]
         self.float_samples = base.kind == "f"
@@ -633,7 +652,6 @@ class _Hdf5Reader(IQReader):
             if ds.dtype != first.dtype:
                 raise IQFileError(f"{name}: the sectors of {first.parent.name} store their samples differently.")
         self._sets = sets
-        self._channel = channel
         self._lengths = [int(ds.shape[0]) for ds in sets]
         self._invert = bool(_num(attrs.get(ITU_INVERTED)) or 0)
         self._pos = 0
@@ -645,7 +663,7 @@ class _Hdf5Reader(IQReader):
         if self._invert:
             self.notes.append("the file flags an inverted spectrum; it is shown the right way round")
         coarse = _num(attrs.get(ITU_TIME_S))
-        if coarse is not None:
+        if coarse:
             self.start_utc = datetime.fromtimestamp(coarse + (_num(attrs.get(ITU_TIME_NS)) or 0.0) * 1e-9, tz=timezone.utc)
         filt = _positive(_num(attrs.get(ITU_FILTER)))
         self._meta = iq_metadata.FileMeta(
@@ -686,9 +704,14 @@ class _Hdf5Reader(IQReader):
                 continue
             a = start + done - offset
             b = min(length, a + (want - done))
-            chunk = ds[a:b][self._channel]
-            out[done : done + (b - a), 0] = chunk["Real"].astype(np.float32) * scale
-            out[done : done + (b - a), 1] = chunk["Imag"].astype(np.float32) * scale
+            chunk = ds[a:b]
+            real, imag = chunk, chunk
+            for key in self._real_key:
+                real = real[key]
+            for key in self._imag_key:
+                imag = imag[key]
+            out[done : done + (b - a), 0] = real.astype(np.float32) * scale
+            out[done : done + (b - a), 1] = imag.astype(np.float32) * scale
             done += b - a
             offset += length
         if self._invert:

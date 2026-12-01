@@ -141,18 +141,25 @@ def write_ncp(path: Path, pcm, *, gap_ns=0, **block):
 ITU_TEXT = "Integer types, used to store I/Q data, are interpreted as fix point numbers with the radix point right to the most significant bit."
 
 
-def _itu_set(group, name, pcm, *, inverted=False):
-    dtype = np.dtype([("Channel_1", [("Real", "<i2"), ("Imag", "<i2")])])
-    data = np.empty(len(pcm), dtype=dtype)
-    data["Channel_1"]["Real"] = pcm[:, 0]
-    data["Channel_1"]["Imag"] = -pcm[:, 1] if inverted else pcm[:, 1]
+def _itu_set(group, name, pcm, *, inverted=False, flat=False):
+    if flat:
+        # As a Narda SignalShark writes it: flat float32 members and a bit field.
+        dtype = np.dtype([("Channel_one.Real", "<f4"), ("Channel_one.Imag", "<f4"), ("Bitfield", "<u2")])
+        data = np.zeros(len(pcm), dtype=dtype)
+        data["Channel_one.Real"] = pcm[:, 0] / np.float32(32768.0)
+        data["Channel_one.Imag"] = pcm[:, 1] / np.float32(32768.0)
+    else:
+        dtype = np.dtype([("Channel_1", [("Real", "<i2"), ("Imag", "<i2")])])
+        data = np.empty(len(pcm), dtype=dtype)
+        data["Channel_1"]["Real"] = pcm[:, 0]
+        data["Channel_1"]["Imag"] = -pcm[:, 1] if inverted else pcm[:, 1]
     ds = group.create_dataset(name, data=data)
     attrs = [
         ("ITU-R data set class", "I/Q"), ("ITU-R Recommendation", "Rec. ITU-R SM.2117-0"),
         ("RF carrier frequency (Hz)", np.float64(CENTRE_HZ)), ("Sampling frequency (Hz)", np.float64(FS)),
         ("Data set type interpretation", ITU_TEXT), ("Data set unit", ""), ("Data set scaling factor", np.float32(1.0)),
         ("Device", "rfeye100400"), ("Filter bandwidth (Hz)", np.float64(BANDWIDTH_HZ)),
-        ("Timestamp coarse (s)", np.uint32(START_S)), ("Timestamp fine (ns)", np.uint32(START_NS)),
+        ("Timestamp coarse (s)", np.uint32(0 if flat else START_S)), ("Timestamp fine (ns)", np.uint32(0 if flat else START_NS)),
     ]
     if inverted:
         attrs.append(("Spectral inversion flag", np.uint8(1)))
@@ -161,13 +168,17 @@ def _itu_set(group, name, pcm, *, inverted=False):
     return ds
 
 
-def write_hdf5(path: Path, pcm, *, sectors=False, inverted=False):
+def write_hdf5(path: Path, pcm, *, sectors=False, inverted=False, flat=False):
     h5py = pytest.importorskip("h5py")
     with h5py.File(path, "w") as fh:
         if sectors:
             group = fh.create_group("recording")
             _itu_set(group, "Multisector_IQ_0000000001", pcm[BLOCK:], inverted=inverted)
             _itu_set(group, "Multisector_IQ_0000000000", pcm[:BLOCK], inverted=inverted)
+        elif flat:
+            group = fh.create_group("sword_iq_walkie")
+            _itu_set(group, "IQAnalyzerDataset", pcm, flat=True)
+            group.create_dataset("Spectrum", data=np.zeros(801, dtype=[("Level_pPk", "<f4"), ("Level_RMS", "<f4")]))
         else:
             _itu_set(fh, "IQ", pcm, inverted=inverted)
     return path
@@ -197,6 +208,7 @@ def reference(tmp_path):
         ("HDF5", write_hdf5, "rec.h5"),
         ("HDF5", lambda p, pcm: write_hdf5(p, pcm, sectors=True), "sectors.hdf5"),
         ("HDF5", lambda p, pcm: write_hdf5(p, pcm, inverted=True), "inverted.h5"),
+        ("HDF5", lambda p, pcm: write_hdf5(p, pcm, flat=True), "signalshark.h5"),
     ],
 )
 def test_each_format_gives_the_wave_spectrogram_and_its_own_centre(tmp_path, reference, fmt, writer, name):
@@ -336,6 +348,13 @@ def test_hdf5_other_layouts_are_listed_not_guessed(tmp_path):
 def test_hdf5_inverted_spectrum_is_noted(tmp_path):
     with iq_formats.open_iq(write_hdf5(tmp_path / "inv.h5", _pairs(4000), inverted=True)) as reader:
         assert reader.notes == ["the file flags an inverted spectrum; it is shown the right way round"]
+
+
+def test_hdf5_flat_channel_members_and_unknown_timestamp(tmp_path):
+    with iq_formats.open_iq(write_hdf5(tmp_path / "flat.h5", _pairs(4000), flat=True)) as reader:
+        assert reader.layout == "ITU-R SM.2117 I/Q (float32 Channel_one)"
+        assert reader.float_samples and reader.notes == []
+        assert reader.start_utc is None, "a zero timestamp is unknown, not 1970"
 
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,7 @@
 # Security notes - CRFS IQ Spectrogram Converter
 
 Why Windows warns when the EXE is opened, what was checked, what was changed,
-and what is still needed. Written for release 1.4.0; hash and version updated for 1.7.0 (1 December 2026; still unsigned - no certificate on the build PC).
+and what is still needed. Written for release 1.4.0; hash and version updated for 1.7.1 (1 December 2026; still unsigned - no certificate on the build PC).
 
 ## Why Windows shows a warning
 
@@ -50,6 +50,9 @@ certificate was not created: SmartScreen treats a self-signed signature the
 same as no signature, so it would only mislead users.
 
 ## What changed in this release
+
+1.7.1 also reads HDF5 recordings whose I/Q channel is stored as flat members
+(Narda SignalShark); no package or build change.
 
 1.7.0 (XDAT, NCP and HDF5 recordings) adds one package, h5py (and the HDF5
 library it ships), to read HDF5 recordings; no network access and no other
@@ -112,10 +115,10 @@ Use these details for the current build:
 | --- | --- |
 | Product name | CRFS IQ Spectrogram Converter |
 | Publisher / company | Sensorz |
-| Version | 1.7.0 |
+| Version | 1.7.1 |
 | File name | IQ_Spectrogram_Converter.exe |
-| Size | 72,302,637 bytes (69 MB) |
-| SHA-256 | 40431E480ED741643C15B316E0E7CE9148E083B401B48E817EF5672D82E16C39 |
+| Size | 72,303,333 bytes (69 MB) |
+| SHA-256 | 9B1E99D7CC9D938A37FF8514BB2F5E710B934B0698DA6E0EC364FCED135130A6 |
 | Build tool | PyInstaller 6.22.0, Python 3.13.14, one-file, windowed, no UPX |
 | What it does | Reads an IQ recording (WAVE, XDAT, NCP or HDF5), computes an STFT, writes a PNG spectrogram. Reads (never writes) the CRFS IQ Recorder's manifest and history files to label the requested frequency range. No network access, no installer, no registry changes. Settings are stored in a JSON file next to the EXE and a matplotlib cache under %LOCALAPPDATA%\CRFS IQ Spectrogram Converter. |
 
