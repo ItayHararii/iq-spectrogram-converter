@@ -9,8 +9,8 @@ import time
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
 
+import iq_formats
 import iq_metadata
 
 # matplotlib and scipy are imported on first use (see _plt / _fft / _get_window).
@@ -292,7 +292,8 @@ def _update_eta_calibration(raw_predicted_s, actual_s):
         pass
 
 
-_PART_SUFFIX = re.compile(r"^(?P<stem>.+)_(?P<part>\d{4})$")
+# The sensor numbers parts _0001, _0002, ...; a name ending in a year (_2026) is not a part.
+_PART_SUFFIX = re.compile(r"^(?P<stem>.+)_(?P<part>0\d{3})$")
 
 
 def part_time_offset(path):
@@ -317,20 +318,20 @@ def part_time_offset(path):
         if not sibling.is_file():
             return part, None
         try:
-            info = sf.info(str(sibling))
+            info = iq_formats.iq_info(sibling)
         except Exception:
             return part, None
-        if not info.samplerate:
+        if not info["samplerate"]:
             return part, None
-        offset += int(info.frames) / float(info.samplerate)
+        offset += int(info["frames"]) / float(info["samplerate"])
     return part, offset
 
 
 def _raw_estimate_seconds(path, rbw):
     """Wall-clock model for chunked STFT + bounded imshow save (no calibration)."""
-    info = sf.info(path)
-    fs = float(info.samplerate)
-    n_samples = int(info.frames)
+    info = iq_formats.iq_info(path)
+    fs = float(info["samplerate"])
+    n_samples = int(info["frames"])
     file_mb = os.path.getsize(path) / (1024 * 1024)
     n_fft = _n_fft(fs, rbw)
     hop = max(n_fft // 2, 1)
@@ -351,18 +352,13 @@ def estimate_conversion_seconds(path, rbw):
     return max(2.0, _raw_estimate_seconds(path, rbw) * _load_eta_scale())
 
 
-def wav_info(path):
-    """Header-only WAV metadata (no sample payload)."""
-    info = sf.info(path)
-    fs = float(info.samplerate)
-    frames = int(info.frames)
-    return {
-        "samplerate": fs,
-        "frames": frames,
-        "channels": int(info.channels),
-        "duration": (frames / fs) if fs else 0.0,
-        "size": os.path.getsize(path),
-    }
+def iq_file_info(path):
+    """Header-only facts of a recording in any supported format (no sample payload):
+    format, layout, samplerate, frames, channels, duration, size and notes."""
+    return iq_formats.iq_info(path)
+
+
+wav_info = iq_file_info
 
 
 def _axis_units(fs):
@@ -945,8 +941,7 @@ def _layout_boxes(fig, ax_spec, ax_wf, cbar, drawn):
 
 def frequency_overview(path, recorder_history=None, look_up_request=True):
     """File metadata, request lookup and a one-line summary for the GUI (header + trailer reads only)."""
-    info = sf.info(os.fspath(path))
-    meta = iq_metadata.read_file_meta(path, float(info.samplerate))
+    meta = iq_formats.read_meta(os.fspath(path))
     lookup = iq_metadata.find_request(path, meta, recorder_history) if look_up_request else None
 
     def mhz(hz):
@@ -1143,7 +1138,8 @@ def process_file(
     thumbnail_size=None,
     title_centre=False,
 ):
-    """Convert one stereo IQ WAV to <output_dir>/<stem>.png and return the PNG path.
+    """Convert one IQ recording (WAVE, XDAT, NCP or HDF5; see iq_formats) to
+    <output_dir>/<stem>.png and return the PNG path.
 
     cancel_event: optional threading.Event. When set, the chunk loop stops and
     ConversionCancelled is raised; no PNG is written.
@@ -1201,17 +1197,12 @@ def process_file(
     db_auto = bool(db_auto)
 
     check_cancel()
-    report(0.02, "Opening WAV…")
-    try:
-        snd = sf.SoundFile(path)
-    except Exception as exc:
-        raise ValueError(
-            f"Could not read this WAV file (it may be truncated or invalid):\n{exc}"
-        ) from exc
+    report(0.02, f"Opening {iq_formats.format_of(path) or 'file'}…")
+    snd = iq_formats.open_iq(path)
 
     with snd:
         fs = float(snd.samplerate)
-        n_samples = int(len(snd))
+        n_samples = int(snd.frames)
         n_channels = int(snd.channels)
 
         duration_s = n_samples / fs if fs else 0.0
@@ -1225,7 +1216,7 @@ def process_file(
         if n_channels < 2:
             raise ValueError("Need stereo IQ (I left, Q right).")
         if n_samples < 1:
-            raise ValueError("WAV file has no samples.")
+            raise ValueError(f"{snd.format} file has no samples.")
         if n_fft > MAX_N_FFT:
             min_rbw = 2.0 * fs / MAX_N_FFT
             raise ValueError(
@@ -1236,7 +1227,7 @@ def process_file(
             raise ValueError(
                 f"File is too short for this RBW (need at least {n_fft:,} samples, have {n_samples:,})."
             )
-        float_samples = str(getattr(snd, "subtype", "") or "").upper().startswith(("FLOAT", "DOUBLE"))
+        float_samples = bool(snd.float_samples)
 
         n_freq_out = _pooled_len(n_fft, MAX_FREQ_BINS)
         n_time_out = max(1, min(n_frames, MAX_TIME_BINS))
@@ -1249,10 +1240,7 @@ def process_file(
 
         # Frequency facts never stop a conversion: unreadable metadata or
         # records just leave the axis relative and the request unavailable.
-        try:
-            file_meta = iq_metadata.read_file_meta(path, fs)
-        except Exception:
-            file_meta = iq_metadata.FileMeta()
+        file_meta = snd.meta
         lookup = None
         if range_markers:
             try:
@@ -1264,6 +1252,9 @@ def process_file(
         plan = _frequency_plan(fs, file_meta, lookup, markers=bool(range_markers))
 
         print(f"--- {Path(path).name} ---")
+        print(f"  Format         : {snd.format} ({snd.layout})")
+        for note in snd.notes:
+            print(f"  Note           : {note}")
         print(f"  Sample rate    : {fs:,.0f} Hz ({_fmt_rate(fs)})")
         print(f"  Samples        : {n_samples:,}")
         print(f"  Duration       : {duration_s:.3f} s")
@@ -1282,6 +1273,7 @@ def process_file(
         print(f"  Colormap       : {cmap}")
         print(f"  Freq smooth    : {'on' if freq_smooth else 'off'}")
 
+        source = {"format": snd.format, "layout": snd.layout, "notes": list(snd.notes)}
         # Metadata for axes — extent uses these, not the pooled display shape.
         axis_meta = {
             "fs": fs,
@@ -1304,7 +1296,7 @@ def process_file(
             check_cancel()
             remaining = n_samples - snd.tell()
             if remaining > 0:
-                chunk = snd.read(min(read_size, remaining), dtype="float32", always_2d=True)
+                chunk = snd.read(min(read_size, remaining))
                 if float_samples and chunk is not None and chunk.shape[0] and not np.isfinite(chunk).all():
                     # A single NaN or Inf sample in a float WAV would turn every
                     # bin of its frame, and so the max-hold spectrum, into NaN.
@@ -1435,6 +1427,7 @@ def process_file(
     if stats is not None:
         stats.update(
             {
+                "source": source,
                 "fs": float(axis_meta["fs"]),
                 "n_samples": int(n_samples),
                 "duration_s": duration_s,
@@ -1615,8 +1608,8 @@ def process_file(
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="IQ data spectrogram generator")
     group = parser.add_mutually_exclusive_group(required=True)
-    group.add_argument("--folder", help="Folder containing .wav files")
-    group.add_argument("--input", help="Single .wav file to process")
+    group.add_argument("--folder", help=f"Folder of IQ recordings ({iq_formats.SUFFIXES_TEXT})")
+    group.add_argument("--input", help=f"Single IQ recording ({iq_formats.FORMATS_TEXT})")
     parser.add_argument("--output", default=None, help="Output folder (default: <folder>_output or current directory)")
     parser.add_argument("--rbw", type=float, default=15000, help="Resolution bandwidth in Hz (default: 15000)")
     parser.add_argument("--cmap", default="jet", help="Colormap: jet, turbo, viridis, gray (default: jet)")
@@ -1670,17 +1663,12 @@ if __name__ == "__main__":
         output_dir = args.output or (folder.rstrip("/\\") + "_output")
         os.makedirs(output_dir, exist_ok=True)
 
-        try:
-            wav_files = sorted(
-                p for p in Path(folder).iterdir() if p.is_file() and p.suffix.lower() == ".wav"
-            )
-        except OSError:
-            wav_files = []
+        wav_files = iq_formats.list_iq_files(folder)
         if not wav_files:
-            print(f"No .wav files found in {folder}")
+            print(f"No IQ recordings ({iq_formats.SUFFIXES_TEXT}) found in {folder}")
             exit(1)
 
-        print(f"Found {len(wav_files)} .wav file(s). Saving results to {output_dir}/")
+        print(f"Found {len(wav_files)} IQ recording(s). Saving results to {output_dir}/")
         failed = []
         for wav_path in wav_files:
             try:

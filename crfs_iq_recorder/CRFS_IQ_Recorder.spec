@@ -8,7 +8,7 @@ every launch, so this spec bundles only what the app imports:
   QML/Quick, 3D, Multimedia, Designer, or software OpenGL).
 - matplotlib with the Agg backend only (used for the short waterfall preview).
 - numpy, paramiko + cryptography (SFTP), requests, openpyxl, pywin32.
-- The IQ Spectrogram Converter engine (iq_data, iq_metadata from the folder
+- The IQ Spectrogram Converter engine (iq_data, iq_formats, iq_metadata from the folder
   above this one) with soundfile + libsndfile, for the spectrogram of every
   verified download. Its FFT falls back to numpy, so scipy stays out.
 
@@ -52,8 +52,8 @@ block_cipher = None
 root = Path(SPECPATH)
 # The converter engine lives beside this folder; an EXE without it could not make spectrograms.
 ENGINE_DIR = root.parent
-if not all((ENGINE_DIR / name).is_file() for name in ("iq_data.py", "iq_metadata.py")):
-    raise SystemExit(f"Converter engine (iq_data.py, iq_metadata.py) not found in {ENGINE_DIR}.")
+if not all((ENGINE_DIR / name).is_file() for name in ("iq_data.py", "iq_formats.py", "iq_metadata.py")):
+    raise SystemExit(f"Converter engine (iq_data.py, iq_formats.py, iq_metadata.py) not found in {ENGINE_DIR}.")
 
 APP_NAME = "CRFS IQ Recorder"
 COMPANY = "Sensorz"
@@ -201,6 +201,7 @@ hiddenimports += [
     "nacl",
     # Spectrogram engine (run in the --spectrogram-job child process).
     "iq_data",
+    "iq_formats",
     "iq_metadata",
     "soundfile",
     "_soundfile_data",

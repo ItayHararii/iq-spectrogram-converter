@@ -1,7 +1,7 @@
 # Security notes - CRFS IQ Spectrogram Converter
 
 Why Windows warns when the EXE is opened, what was checked, what was changed,
-and what is still needed. Written for release 1.4.0; hash and version updated for 1.6.0 (5 November 2026; still unsigned - no certificate on the build PC).
+and what is still needed. Written for release 1.4.0; hash and version updated for 1.7.0 (1 December 2026; still unsigned - no certificate on the build PC).
 
 ## Why Windows shows a warning
 
@@ -51,7 +51,14 @@ same as no signature, so it would only mislead users.
 
 ## What changed in this release
 
-1.6.0 (requested-range markers) adds no package, no network access and no
+1.7.0 (XDAT, NCP and HDF5 recordings) adds one package, h5py (and the HDF5
+library it ships), to read HDF5 recordings; no network access and no other
+change to the build settings. Besides a WAV, the app now reads, read-only, an
+`.xdat` with the `.xhdr` beside it, an `.ncp` and an `.h5` / `.hdf5` file.
+HDF5 file locking is turned off for the app's own process
+(`HDF5_USE_FILE_LOCKING=FALSE`) because it only reads.
+
+1.6.0 (requested-range markers) added no package, no network access and no
 change to the build settings. To label the plots, the app now reads, read-only,
 the CRFS `meta` chunk at the end of the WAV, a `<recording>.cellular.json`
 manifest beside it, and the CRFS IQ Recorder's recording history (by default
@@ -105,12 +112,12 @@ Use these details for the current build:
 | --- | --- |
 | Product name | CRFS IQ Spectrogram Converter |
 | Publisher / company | Sensorz |
-| Version | 1.6.0 |
+| Version | 1.7.0 |
 | File name | IQ_Spectrogram_Converter.exe |
-| Size | 69,211,800 bytes (66 MB) |
-| SHA-256 | BDA825A7A9242563C4758A6B2D1642D0914C163DCA27687D0B734DE66D424E33 |
+| Size | 72,302,637 bytes (69 MB) |
+| SHA-256 | 40431E480ED741643C15B316E0E7CE9148E083B401B48E817EF5672D82E16C39 |
 | Build tool | PyInstaller 6.22.0, Python 3.13.14, one-file, windowed, no UPX |
-| What it does | Reads a stereo IQ WAV, computes an STFT, writes a PNG spectrogram. Reads (never writes) the CRFS IQ Recorder's manifest and history files to label the requested frequency range. No network access, no installer, no registry changes. Settings are stored in a JSON file next to the EXE and a matplotlib cache under %LOCALAPPDATA%\CRFS IQ Spectrogram Converter. |
+| What it does | Reads an IQ recording (WAVE, XDAT, NCP or HDF5), computes an STFT, writes a PNG spectrogram. Reads (never writes) the CRFS IQ Recorder's manifest and history files to label the requested frequency range. No network access, no installer, no registry changes. Settings are stored in a JSON file next to the EXE and a matplotlib cache under %LOCALAPPDATA%\CRFS IQ Spectrogram Converter. |
 
 Recompute the hash after every rebuild (`Get-FileHash dist\IQ_Spectrogram_Converter.exe -Algorithm SHA256`);
 a new build is a new file to SmartScreen.

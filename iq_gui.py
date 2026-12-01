@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+import iq_formats
 import iq_metadata
 from iq_theme import (
     DARK_MODE,
@@ -76,7 +77,7 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 # Sister application of "CRFS IQ Recorder" (same product family, same Sensorz icon).
 APP_NAME = "CRFS IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
@@ -160,7 +161,7 @@ RANGE_MARKERS_TOOLTIP = (
 )
 RECORDER_HISTORY_TOOLTIP = (
     "Where the requested start/end frequencies come from when there is no Recorder manifest "
-    "(.cellular.json) beside the WAV: the CRFS IQ Recorder's recording history file. Leave blank to use "
+    "(.cellular.json) beside the recording: the CRFS IQ Recorder's recording history file. Leave blank to use "
     f"the {iq_metadata.HISTORY_ENV} environment variable or this PC's Recorder. The file is only read."
 )
 
@@ -290,12 +291,17 @@ def format_rate(fs):
     return f"{fs:g} S/s"
 
 
-def list_wavs(folder):
-    folder = Path(folder)
-    try:
-        return sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() == ".wav")
-    except OSError:
-        return []
+def iq_targets(paths):
+    """The recordings to convert for chosen or dropped files, in order and without repeats
+    (an .xdat and its .xhdr dropped together are one recording)."""
+    out = []
+    seen = set()
+    for path in paths:
+        target = iq_formats.iq_file_for(path) if Path(path).is_file() else None
+        if target is not None and str(target).casefold() not in seen:
+            seen.add(str(target).casefold())
+            out.append(Path(target))
+    return out
 
 
 def user_error_text(exc):
@@ -876,11 +882,11 @@ class IQConverterGUI(_TkBase):
         )
         ttk.Label(
             files,
-            text="Pick a stereo IQ WAV (I left, Q right), where the PNG goes, and the RBW.",
+            text=f"Pick an IQ recording ({iq_formats.FORMATS_TEXT}), where the PNG goes, and the RBW.",
             style="Muted.TLabel",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, s(self, 8)))
 
-        ttk.Label(files, text="IQ WAV file", style="Field.TLabel").grid(
+        ttk.Label(files, text="IQ file", style="Field.TLabel").grid(
             row=2, column=0, sticky="w", pady=(0, s(self, 4))
         )
         self.input_entry = ttk.Entry(files, textvariable=self.input_var, style="App.TEntry")
@@ -1174,7 +1180,10 @@ class IQConverterGUI(_TkBase):
         self._set_widget_tooltip(self._display_toggle, "Colormap, dB scale, range markers, and open-when-done.")
         self._set_widget_tooltip(self.theme_btn, theme_toggle_tooltip())
 
-        ready = "Ready. Choose a stereo IQ WAV (I on left, Q on right). Enter converts when a file is selected."
+        ready = (
+            f"Ready. Choose an IQ recording ({iq_formats.FORMATS_TEXT}; a WAVE is stereo, I left and Q right). "
+            "Enter converts when a file is selected."
+        )
         if _HAS_DND:
             ready += " You can also drop a file or folder onto this window."
         self._append_log(ready)
@@ -1374,7 +1383,7 @@ class IQConverterGUI(_TkBase):
         if isinstance(widget, (tk.Text, ttk.Combobox)):
             return None
         path = Path(self.input_var.get().strip())
-        if path.is_file() and path.suffix.lower() == ".wav":
+        if path.is_file() and iq_formats.is_iq_file(path):
             self.start_conversion()
             return "break"
         return None
@@ -1432,13 +1441,15 @@ class IQConverterGUI(_TkBase):
 
     # ----- file inspection (header read + ETA) in a worker thread ----------
     def _schedule_inspect(self):
-        """Read the WAV header and estimate the run time off the UI thread."""
+        """Read the file's header and estimate the run time off the UI thread."""
         self._inspect_token += 1
         token = self._inspect_token
         raw = self.input_var.get().strip()
         path = Path(raw) if raw else None
         if path is None or not path.is_file():
-            self.file_info_var.set("Drop or browse a stereo IQ WAV to see sample rate, duration, and size.")
+            self.file_info_var.set(
+                f"Drop or browse an IQ recording ({iq_formats.FORMATS_TEXT}) to see sample rate, duration, and size."
+            )
             self.file_info_label.configure(style="Hint.TLabel")
             self.time_var.set("")
             return
@@ -1448,7 +1459,7 @@ class IQConverterGUI(_TkBase):
                 rbw = None
         except ValueError:
             rbw = None
-        self.file_info_var.set("Reading WAV header…")
+        self.file_info_var.set("Reading file header…")
         self.file_info_label.configure(style="Hint.TLabel")
         markers = bool(self.range_markers_var.get())
         history = self._recorder_history_setting()
@@ -1458,8 +1469,9 @@ class IQConverterGUI(_TkBase):
 
     def _inspect_worker(self, path, rbw, token, markers=True, history=None):
         result = {"path": path}
+        path = str(iq_formats.iq_file_for(path) or path)
         try:
-            result["info"] = engine().wav_info(path)
+            result["info"] = engine().iq_file_info(path)
         except Exception as exc:
             result["error"] = str(exc).strip() or exc.__class__.__name__
         if "info" in result and rbw is not None and result["info"]["channels"] >= 2:
@@ -1482,14 +1494,16 @@ class IQConverterGUI(_TkBase):
         if result["path"] != self.input_var.get().strip():
             return
         if "error" in result:
-            self.file_info_var.set(f"Could not read WAV header: {result['error']}")
+            self.file_info_var.set(f"Could not read this file: {result['error']}")
             self.file_info_label.configure(style="Warn.TLabel")
             self.time_var.set("")
             return
 
         info = result["info"]
         channels = info["channels"]
-        if channels == 2:
+        if info.get("format", iq_formats.FORMAT_WAVE) != iq_formats.FORMAT_WAVE:
+            ch_txt = f"{info['format']} I/Q"
+        elif channels == 2:
             ch_txt = "stereo"
         elif channels == 1:
             ch_txt = "mono"
@@ -1515,8 +1529,11 @@ class IQConverterGUI(_TkBase):
         text = "  ·  ".join(bits)
         if result.get("frequency"):
             text += "\n" + result["frequency"]
+        notes = info.get("notes") or []
+        if notes:
+            text += "\nNote: " + "; ".join(notes)
         self.file_info_var.set(text)
-        self.file_info_label.configure(style="Info.TLabel")
+        self.file_info_label.configure(style="Warn.TLabel" if notes else "Info.TLabel")
         est = result.get("estimate")
         self.time_var.set(f"Est. ~{format_duration(est)}" if est else "")
 
@@ -1525,12 +1542,12 @@ class IQConverterGUI(_TkBase):
         if not Path(initial).is_dir():
             initial = str(DEFAULT_INPUT_DIR if DEFAULT_INPUT_DIR.is_dir() else APP_DIR)
         selected = filedialog.askopenfilename(
-            title="Choose an IQ WAV file",
+            title="Choose an IQ recording",
             initialdir=str(initial),
-            filetypes=[("WAV files", "*.wav"), ("All files", "*.*")],
+            filetypes=iq_formats.FILE_DIALOG_TYPES,
         )
         if selected:
-            self._set_input_file(Path(selected))
+            self._set_input_file(iq_formats.iq_file_for(selected) or Path(selected))
 
     def choose_output(self):
         initial = self.output_var.get().strip() or str(DEFAULT_OUTPUT)
@@ -1560,7 +1577,7 @@ class IQConverterGUI(_TkBase):
             except Exception:
                 return
         paths = [Path(p) for p in raw_paths]
-        wavs = [p for p in paths if p.is_file() and p.suffix.lower() == ".wav"]
+        wavs = iq_targets(paths)
         dirs = [p for p in paths if p.is_dir()]
 
         if len(wavs) == 1 and not dirs:
@@ -1571,25 +1588,28 @@ class IQConverterGUI(_TkBase):
             extra = f"\n… and {len(wavs) - 8} more" if len(wavs) > 8 else ""
             if self._ask(
                 "Convert dropped files",
-                f"Convert {len(wavs)} WAV files?\n\n{names}{extra}",
+                f"Convert {len(wavs)} IQ files?\n\n{names}{extra}",
             ):
                 self._start_jobs(wavs)
             return
         if len(dirs) == 1:
             folder = dirs[0]
-            found = list_wavs(folder)
+            found = iq_formats.list_iq_files(folder)
             if not found:
-                self._info("No WAV files", f"No .wav files in:\n{folder}")
+                self._info("No IQ files", f"No {iq_formats.SUFFIXES_TEXT} files in:\n{folder}")
                 return
             if self._ask(
                 "Convert folder",
-                f"Convert {len(found)} WAV file(s) in:\n{folder}?",
+                f"Convert {len(found)} IQ file(s) in:\n{folder}?",
             ):
                 self._last_input_dir = str(folder)
                 self._start_jobs(found)
             return
         if paths:
-            self._info("Not a WAV file", "Drop a .wav file or a folder that contains .wav files.")
+            self._info(
+                "Not an IQ file",
+                f"Drop an IQ recording ({iq_formats.SUFFIXES_TEXT}) or a folder that contains them.",
+            )
 
     def _parse_rbw(self):
         try:
@@ -1641,24 +1661,24 @@ class IQConverterGUI(_TkBase):
             return
         input_path = Path(self.input_var.get().strip())
         if not input_path.is_file():
-            self._error("Invalid file", "Please choose an existing WAV file.")
+            self._error("Invalid file", "Please choose an existing IQ recording.")
             return
-        if input_path.suffix.lower() != ".wav":
-            self._error("Invalid file", "The selected input must be a .wav file.")
+        target = iq_formats.iq_file_for(input_path)
+        if target is None:
+            self._error("Invalid file", f"The selected input must be an IQ recording ({iq_formats.SUFFIXES_TEXT}).")
             return
+        input_path = Path(target)
         try:
-            info = engine().wav_info(str(input_path))
+            info = engine().iq_file_info(str(input_path))
         except Exception as exc:
-            self._error(
-                "Invalid WAV",
-                f"Could not read this WAV file (it may be truncated or invalid):\n{exc}",
-            )
+            detail = str(exc).strip() or exc.__class__.__name__
+            self._error("Invalid file", f"Could not read {input_path.name}:\n{detail}")
             return
         if info["channels"] < 2:
             self._error("Need stereo IQ", "Need stereo IQ (I left, Q right).")
             return
         if info["frames"] < 1:
-            self._error("Invalid WAV", "WAV file has no samples.")
+            self._error("Invalid file", f"{input_path.name} has no samples.")
             return
         self._start_jobs([input_path])
 
@@ -1668,13 +1688,13 @@ class IQConverterGUI(_TkBase):
         initial = self._last_input_dir
         if not Path(initial).is_dir():
             initial = str(DEFAULT_INPUT_DIR if DEFAULT_INPUT_DIR.is_dir() else APP_DIR)
-        selected = filedialog.askdirectory(title="Choose a folder of IQ WAV files", initialdir=initial)
+        selected = filedialog.askdirectory(title="Choose a folder of IQ recordings", initialdir=initial)
         if not selected:
             return
         folder = Path(selected)
-        wavs = list_wavs(folder)
+        wavs = iq_formats.list_iq_files(folder)
         if not wavs:
-            self._info("No WAV files", f"No .wav files in:\n{folder}")
+            self._info("No IQ files", f"No {iq_formats.SUFFIXES_TEXT} files in:\n{folder}")
             return
         self._last_input_dir = str(folder)
         self._save_settings()
@@ -1700,7 +1720,7 @@ class IQConverterGUI(_TkBase):
             return
         wav_paths = [Path(p) for p in wav_paths]
         if not wav_paths:
-            self._error("No files", "No WAV files to convert.")
+            self._error("No files", "No IQ files to convert.")
             return
         missing = [p for p in wav_paths if not p.is_file()]
         if missing:
@@ -1770,7 +1790,7 @@ class IQConverterGUI(_TkBase):
         if len(wav_paths) == 1:
             self._append_log(f"Starting conversion: {wav_paths[0].name}")
         else:
-            self._append_log(f"Batch conversion: {len(wav_paths)} WAV files")
+            self._append_log(f"Batch conversion: {len(wav_paths)} IQ files")
         self._append_log(f"RBW = {rbw:g} Hz → {output_dir}")
         self._append_log(
             f"Display: {cmap}  ·  freq smooth {'on' if freq_smooth else 'off'}  ·  "
@@ -2064,7 +2084,7 @@ class IQConverterGUI(_TkBase):
 
 
 def run_headless(argv):
-    """`--input file.wav [--output dir] [--rbw hz] [--log file] [--recorder-history file] [--no-range-markers]`.
+    """`--input file [--output dir] [--rbw hz] [--log file] [--recorder-history file] [--no-range-markers]`.
 
     Converts without a window.
 
@@ -2074,7 +2094,7 @@ def run_headless(argv):
     import argparse
 
     parser = argparse.ArgumentParser(prog=APP_NAME, add_help=True)
-    parser.add_argument("--input", required=True, help="Stereo IQ WAV file")
+    parser.add_argument("--input", required=True, help=f"IQ recording ({iq_formats.FORMATS_TEXT})")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help="Output folder")
     parser.add_argument("--rbw", default="15000", help="Resolution bandwidth in Hz")
     parser.add_argument("--cmap", default="jet")

@@ -7,6 +7,7 @@ antivirus scanning what was unpacked), so this spec bundles only what the app
 imports:
 
 - numpy, scipy (fft + signal windows), soundfile, Pillow, tkinter + tkinterdnd2
+- h5py (HDF5 recordings)
 - matplotlib with the Agg backend only (the PNG renderer)
 
 It also embeds a Windows version resource (product name, company, version) so
@@ -101,8 +102,10 @@ for name in ("sensorz_icon.ico", "sensorz_icon.png", "sensorz_logo.png"):
 binaries = []
 hiddenimports = [
     "iq_data",
+    "iq_formats",
     "iq_metadata",
     "iq_theme",
+    "h5py",
     "PIL",
     "PIL.ImageTk",
     "PIL.PngImagePlugin",
