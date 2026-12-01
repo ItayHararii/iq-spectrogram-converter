@@ -727,6 +727,30 @@ def apply_windows_titlebar(root: tk.Misc, dark: bool) -> None:
         pass
 
 
+def _keep_above_owner(window: tk.Toplevel, owner: tk.Misc) -> None:
+    """Make `owner` the Windows owner of `window`, so it stays above that window and no other.
+
+    Tk ignores `wm transient` for override-redirect windows, so the owner is set directly.
+    """
+    if window.tk.call("tk", "windowingsystem") != "win32":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32
+        window.update_idletasks()
+        child = user32.GetParent(window.winfo_id()) or window.winfo_id()
+        parent = user32.GetParent(owner.winfo_id()) or owner.winfo_id()
+        set_long = getattr(user32, "SetWindowLongPtrW", user32.SetWindowLongW)
+        set_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_long(child, -8, parent)  # GWLP_HWNDPARENT: the owner
+        # HWND_TOP, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE
+        user32.SetWindowPos(child, 0, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010)
+    except Exception:
+        pass
+
+
 class Tooltip:
     """Small overlay tooltip; follows the current palette."""
 
@@ -740,6 +764,10 @@ class Tooltip:
         widget.bind("<Enter>", self._schedule, add="+")
         widget.bind("<Leave>", self._hide, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
+        # Switching to another app does not always send <Leave>; a tip left open would float there.
+        top = widget.winfo_toplevel()
+        top.bind("<FocusOut>", self._hide, add="+")
+        top.bind("<Unmap>", self._hide, add="+")
 
     def _schedule(self, _event=None) -> None:
         self._cancel()
@@ -782,10 +810,7 @@ class Tooltip:
             return
         tw = tk.Toplevel(self.widget)
         tw.wm_overrideredirect(True)
-        try:
-            tw.wm_attributes("-topmost", True)
-        except tk.TclError:
-            pass
+        # Owned by the app window, so it shows above that window only, never above other apps.
         try:
             tw.transient(self.widget.winfo_toplevel())
         except tk.TclError:
@@ -804,6 +829,7 @@ class Tooltip:
             wraplength=280,
         ).pack()
         tw.geometry(f"+{x}+{y}")
+        _keep_above_owner(tw, self.widget.winfo_toplevel())
         self._tip = tw
 
 
