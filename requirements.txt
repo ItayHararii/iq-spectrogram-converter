@@ -3,5 +3,6 @@ matplotlib
 scipy
 soundfile
 h5py
+cryptography
 Pillow
 tkinterdnd2

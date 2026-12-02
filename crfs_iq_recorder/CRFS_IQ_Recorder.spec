@@ -52,8 +52,8 @@ block_cipher = None
 root = Path(SPECPATH)
 # The converter engine lives beside this folder; an EXE without it could not make spectrograms.
 ENGINE_DIR = root.parent
-if not all((ENGINE_DIR / name).is_file() for name in ("iq_data.py", "iq_formats.py", "iq_metadata.py")):
-    raise SystemExit(f"Converter engine (iq_data.py, iq_formats.py, iq_metadata.py) not found in {ENGINE_DIR}.")
+if not all((ENGINE_DIR / name).is_file() for name in ("iq_data.py", "iq_formats.py", "iq_metadata.py", "app_update.py")):
+    raise SystemExit(f"Converter engine (iq_data.py, iq_formats.py, iq_metadata.py, app_update.py) not found in {ENGINE_DIR}.")
 
 APP_NAME = "CRFS IQ Recorder"
 COMPANY = "Sensorz"
@@ -174,6 +174,11 @@ try:
     datas += collect_data_files("certifi")
 except Exception:
     pass
+# The update helper (update_helper.spec, built first by build_exe.bat) installs downloaded updates.
+UPDATE_HELPER = ENGINE_DIR / "dist" / "SensorzUpdateHelper.exe"
+if not UPDATE_HELPER.is_file():
+    raise SystemExit(f"Update helper not found: {UPDATE_HELPER}. Build update_helper.spec first.")
+datas.append((str(UPDATE_HELPER), "update_helper"))
 
 hiddenimports = collect_submodules("crfs_iq_recorder")
 hiddenimports += [
@@ -203,6 +208,9 @@ hiddenimports += [
     "iq_data",
     "iq_formats",
     "iq_metadata",
+    # Automatic updates (shared with the Converter).
+    "app_update",
+    "cryptography.hazmat.primitives.asymmetric.ed25519",
     "soundfile",
     "_soundfile_data",
     "cffi",

@@ -1,6 +1,8 @@
 # CRFS IQ Spectrogram Converter
 
-Sister app of the CRFS IQ Recorder (same Sensorz look, light and dark theme, status bar). Current version: 1.7.1.
+Sister app of the CRFS IQ Recorder (same Sensorz look, light and dark theme, status bar). Current version: 1.8.0.
+
+**Automatic updates (1.8.0):** the **Updates** panel shows the installed version, an **Automatic updates** switch (off until turned on, remembered), **Check for updates** and **Restart and update**. With the switch on, the app checks the Converter's signed GitHub releases shortly after start and once a day, downloads a new version in the background and installs it when the app is closed (never during a conversion); if the new version does not start, the previous EXE is put back. Details, the release steps and the signing key: [UPDATES.md](UPDATES.md). Only one copy of the app runs at a time per user.
 
 Turns an IQ recording into a PNG. It reads every format the CRFS IQ Recorder can request from the sensor (since 1.7.0):
 
@@ -101,6 +103,10 @@ Windows shows "Unknown publisher" on first open because the EXE is not code-sign
 | `iq_gui.py` | Desktop GUI |
 | `iq_data.py` | STFT and PNG conversion |
 | `iq_formats.py` | Readers for WAVE, XDAT, NCP and HDF5 recordings |
+| `app_update.py` | Automatic updates for both apps: release feed, signed manifest, download, staging |
+| `update_helper.py`, `update_helper.spec` | `SensorzUpdateHelper.exe`: installs an update after the app closes, undoes it if needed |
+| `release/` | `publish_update.py` (sign, publish, withdraw releases), `staging_feed.py` (local test feed) |
+| `UPDATES.md` | How updates work and how to publish them |
 | `iq_metadata.py` | CRFS file metadata and requested-range lookup (Recorder manifest / history) |
 | `iq_theme.py` | Light and dark theme |
 | `requirements.txt` | Python packages |
@@ -113,4 +119,4 @@ Windows shows "Unknown publisher" on first open because the EXE is not code-sign
 | `assets/` | Icons, logo, example PNG |
 | `crfs_iq_recorder/` | CRFS IQ Recorder |
 
-Packages: numpy, matplotlib, scipy, soundfile, h5py (HDF5 recordings), Pillow, and tkinterdnd2 (drag-and-drop; the GUI still opens if that import fails). seaborn is no longer needed. Tkinter comes with a typical Windows Python install. `build_exe.bat` also installs PyInstaller.
+Packages: numpy, matplotlib, scipy, soundfile, h5py (HDF5 recordings), cryptography (update signatures), Pillow, and tkinterdnd2 (drag-and-drop; the GUI still opens if that import fails). seaborn is no longer needed. Tkinter comes with a typical Windows Python install. `build_exe.bat` also installs PyInstaller.

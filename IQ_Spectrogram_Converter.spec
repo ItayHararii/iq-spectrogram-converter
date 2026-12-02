@@ -98,9 +98,21 @@ for name in ("sensorz_icon.ico", "sensorz_icon.png", "sensorz_logo.png"):
     bundled = root / "assets" / name
     if bundled.is_file():
         datas.append((str(bundled), "assets"))
+# The update helper (update_helper.spec, built first by build_exe.bat) installs downloaded updates.
+UPDATE_HELPER = root / "dist" / "SensorzUpdateHelper.exe"
+if not UPDATE_HELPER.is_file():
+    raise SystemExit(f"Update helper not found: {UPDATE_HELPER}. Build update_helper.spec first.")
+datas.append((str(UPDATE_HELPER), "update_helper"))
+# The update helper (update_helper.spec, built first by build_exe.bat) installs downloaded updates.
+UPDATE_HELPER = root / "dist" / "SensorzUpdateHelper.exe"
+if not UPDATE_HELPER.is_file():
+    raise SystemExit(f"Update helper not found: {UPDATE_HELPER}. Build update_helper.spec first.")
+datas.append((str(UPDATE_HELPER), "update_helper"))
 
 binaries = []
 hiddenimports = [
+    "app_update",
+    "cryptography.hazmat.primitives.asymmetric.ed25519",
     "iq_data",
     "iq_formats",
     "iq_metadata",

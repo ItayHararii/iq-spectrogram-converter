@@ -28,6 +28,14 @@ if defined CRFS_SIGN_ARTIFACT_METADATA set "SIGNING=1"
 if defined CRFS_SIGN_THUMBPRINT set "SIGNING=1"
 if defined CRFS_SIGN_PFX set "SIGNING=1"
 
+echo Building the update helper...
+".venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --distpath ..\dist --workpath ..\build\update_helper ..\update_helper.spec
+if errorlevel 1 goto :error
+if "%SIGNING%"=="1" (
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0sign_exe.ps1" -Files "%~dp0..\dist\SensorzUpdateHelper.exe"
+    if errorlevel 1 goto :error
+)
+
 echo Building one-file exe...
 set "CRFS_BUILD_ONEDIR="
 rem PyInstaller is started through python.exe: the pyinstaller.exe launcher is an

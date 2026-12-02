@@ -12,6 +12,8 @@ On a PC with Python, double-click `build_exe.bat`. Copy `dist\CRFS_IQ_Recorder.e
 
 The EXE is not stored in Git. Each version is tagged and the EXE is attached to the matching GitHub Release (keep older releases for rollback).
 
+**Automatic updates (1.20.0).** Settings → Updates: installed version, **Automatic updates** (off until turned on, remembered), **Check for updates**, **Restart and update**. With the switch on, the app checks this product's signed GitHub releases shortly after start and once a day, downloads a new version in the background and installs it when the app is closed, never during a recording, a collection or its schedule, a download, a spectrogram, a merge or an Excel update. A failed update is undone and shown once. Releases are published with `release\publish_update.py`; how it works, the release steps, withdrawing a release and the signing key are in [UPDATES.md](../UPDATES.md). Only one copy of the app runs at a time per user.
+
 ### Windows warnings, signing, and the icon
 
 Full analysis, signing enrollment steps and costs, IT guidance, and the diagnostics script are in [Distribution](docs/DISTRIBUTION.md).

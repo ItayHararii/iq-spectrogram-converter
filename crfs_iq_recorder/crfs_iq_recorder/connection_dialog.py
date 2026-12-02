@@ -33,7 +33,7 @@ __all__ = ["ConnectionDialog", "apply_combo_popup_palette"]
 class ConnectionDialog(QDialog):
     test_requested = Signal(object)
 
-    def __init__(self, state: ConnectionState, parent=None) -> None:
+    def __init__(self, state: ConnectionState, parent=None, *, updates=None) -> None:
         super().__init__(parent)
         self.setWindowTitle("Settings")
         icon = brand_icon_path()
@@ -122,6 +122,14 @@ class ConnectionDialog(QDialog):
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         form_l.addWidget(hint)
+
+        self.updates_section = None
+        if updates is not None:
+            from .updates import UpdatesSection
+
+            form_l.addWidget(self._section("Updates"))
+            self.updates_section = UpdatesSection(updates, self)
+            form_l.addWidget(self.updates_section)
         form_l.addStretch(1)
 
         self.scroll = QScrollArea()

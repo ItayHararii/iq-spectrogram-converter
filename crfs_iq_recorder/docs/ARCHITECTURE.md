@@ -1,6 +1,6 @@
 # CRFS IQ Recorder - architecture
 
-**Version documented:** 1.19.1
+**Version documented:** 1.20.0
 **Code:** `crfs_iq_recorder/` as of this file (6 November 2026). The Excel Collection rows below (called Cellular Collection before 1.13.0) describe the 1.13.0 design; `docs/CELLULAR_COLLECTION.md` has the detail.
 **Related app:** IQ Spectrogram Converter (`iq_gui.py`, `iq_data.py`) at the repository root
 
@@ -104,6 +104,7 @@ PNG copy for Confluence: [architecture-overview.png](architecture-overview.png).
 | Measured result | Duration, sample rate, centre and bandwidth read from the WAVE header and the CRFS `meta` trailer; result classes with a 2 % partial tolerance; nothing inferred from sizes or elapsed time (1.13.0) | `capture_measure.py` |
 | Diagnostics | Short operator sentences in the activity log (a trailing "See details." is dropped at display time); rotating diagnostic log (2 MB x 5) with payloads, replies and counted sensor messages; **Copy diagnostic details** report with addresses, user folder, sensor position and stored secrets masked, reached with **Open diagnostic log** from the Activity panel's right-click menu, no buttons in the everyday view (1.16.0) | `diagnostic_log.py`, `diagnostic_report.py`, `operator_text.py` |
 | Recording phases | Idle, sending, recording, waiting for files, confirmed | `recording_status.py` |
+| Automatic updates | Settings → Updates: daily check of this product's signed releases (tag `v*`, Ed25519 manifest), background download to `%LOCALAPPDATA%\CRFS IQ Recorder\updates`, install on close or Restart and update only while `update_blockers()` is empty (recording, collection or schedule, downloads, spectrogram, merge, Excel write, clock change); `SensorzUpdateHelper.exe` swaps the portable EXE or runs the installer in the same scope, start check, rollback; single instance per user (1.20.0, `UPDATES.md`) | `updates.py`, root `app_update.py`, `update_helper.py` |
 | Receiver close hold | A request that would reach the sensor 27.5-32.5 s after the last recording's event stream closed is held until 32.5 s, while the Node closes its receiver connection (requests at that moment got no samples and no file); the submit lock stays held (1.19.1) | `capture_api.py`, `gui.py` |
 | Log sanitizer | Strip secrets from URLs, logs, and persisted objects | `sanitizer.py` |
 | Remote folders | Dated `/mnt/1/remdata/` paths | `sftp_paths.py` |

@@ -11,6 +11,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from tkinter import filedialog, ttk
 
+import app_update
 import iq_formats
 import iq_metadata
 from iq_theme import (
@@ -77,7 +78,7 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.7.1"
+__version__ = "1.8.0"
 # Sister application of "CRFS IQ Recorder" (same product family, same Sensorz icon).
 APP_NAME = "CRFS IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
@@ -324,6 +325,9 @@ def user_error_text(exc):
 class IQConverterGUI(_TkBase):
     def __init__(self):
         super().__init__()
+        if os.environ.get("SENSORZ_TEST_OFFSCREEN"):
+            # Packaged-update tests on a PC in use: never map the window.
+            self.withdraw()
         self.title(APP_NAME)
         self.resizable(True, True)
         # Test hook: IQ_GUI_TK_SCALING=2.0 simulates a 150 % display (points per pixel * 1.5).
@@ -387,6 +391,15 @@ class IQConverterGUI(_TkBase):
         self._display_open = False
         self._status_kind = "idle"
         self._style = ttk.Style(self)
+        self._updater = app_update.Updater(app_update.CONVERTER, __version__)
+        self._update_staged = self._updater.staged() if self._updater.supported else None
+        self._update_checking = False
+        self._update_applying = False
+        self._update_status = self._update_ready_text(self._update_staged.version) if self._update_staged else ""
+        self._update_announced = ""
+        self._update_cancel = threading.Event()
+        self._update_job = None
+        self._update_test_action = os.environ.get("SENSORZ_UPDATE_TEST_ACTION", "").strip().lower()
 
         self._load_settings()
         set_current_mode(getattr(self, "_ui_theme", LIGHT_MODE))
@@ -546,11 +559,12 @@ class IQConverterGUI(_TkBase):
                 self._statusbar.configure(bg=p.surface)
             except tk.TclError:
                 pass
-        if getattr(self, "_display_toggle", None) is not None:
-            try:
-                self._display_toggle.configure(bg=p.surface, fg=p.text)
-            except tk.TclError:
-                pass
+        for toggle in (getattr(self, "_display_toggle", None), getattr(self, "_updates_toggle", None)):
+            if toggle is not None:
+                try:
+                    toggle.configure(bg=p.surface, fg=p.text)
+                except tk.TclError:
+                    pass
         for card in self._cards:
             try:
                 card.configure(bg=p.surface, highlightbackground=p.border, highlightcolor=p.border)
@@ -1031,6 +1045,8 @@ class IQConverterGUI(_TkBase):
         )
         self.browse_history_btn.pack(side="left")
 
+        self._build_updates_card(body)
+
         actions = ttk.Frame(body, style="App.TFrame")
         actions.pack(fill="x", pady=(s(self, 4), s(self, 8)))
 
@@ -1220,6 +1236,221 @@ class IQConverterGUI(_TkBase):
     def _ask(self, title, message):
         return ask_yes_no(self, title, message)
 
+    # ----- updates ----------------------------------------------------------
+    def _build_updates_card(self, body):
+        p = current_palette()
+        s = px
+        card = self._make_card(body)
+        card.pack(fill="x", pady=(0, s(self, 8)))
+        inner = ttk.Frame(card, style="Surface.TFrame", padding=(s(self, 16), s(self, 10)))
+        inner.pack(fill="x")
+        head = ttk.Frame(inner, style="Surface.TFrame")
+        head.pack(fill="x")
+        self._updates_toggle = tk.Label(
+            head, text="▸  Updates", bg=p.surface, fg=p.text, font=(FONT_UI, PT_BODY + 1, "bold"), cursor="hand2"
+        )
+        self._updates_toggle.pack(side="left")
+        self._updates_toggle.bind("<Button-1>", lambda e: self._toggle_updates())
+        self.update_summary_var = tk.StringVar(value=f"Installed {__version__}")
+        ttk.Label(head, textvariable=self.update_summary_var, style="Muted.TLabel").pack(side="left", padx=(s(self, 10), 0))
+        self.update_restart_btn = ttk.Button(
+            head, text="Restart and update", style="Secondary.TButton", command=self._update_restart
+        )
+        self._updates_body = ttk.Frame(inner, style="Surface.TFrame")
+        ttk.Label(
+            self._updates_body, text=f"Installed version: {__version__} ({self._updater.describe_install()})",
+            style="Field.TLabel",
+        ).pack(anchor="w", pady=(s(self, 8), 0))
+        row = ttk.Frame(self._updates_body, style="Surface.TFrame")
+        row.pack(fill="x", pady=(s(self, 6), 0))
+        self.auto_update_var = tk.BooleanVar(value=self._updater.auto)
+        self.auto_update_check = ttk.Checkbutton(
+            row, text="Automatic updates", variable=self.auto_update_var, style="Surface.TCheckbutton",
+            command=self._on_auto_update_toggled,
+        )
+        self.auto_update_check.pack(side="left")
+        self.update_check_btn = ttk.Button(
+            row, text="Check for updates", style="Secondary.TButton", command=lambda: self._update_check(manual=True)
+        )
+        self.update_check_btn.pack(side="left", padx=(s(self, 16), 0))
+        self.update_status_var = tk.StringVar(value="")
+        self.update_status_label = ttk.Label(
+            self._updates_body, textvariable=self.update_status_var, style="Hint.TLabel", wraplength=s(self, 700), justify="left"
+        )
+        self.update_status_label.pack(anchor="w", pady=(s(self, 6), 0))
+        self._set_widget_tooltip(
+            self.auto_update_check,
+            "Look for a new version shortly after start and once a day, download it, and install it when you close "
+            "the app (never during a conversion).",
+        )
+        if not self._updater.supported:
+            self.auto_update_check.configure(state="disabled")
+            self.update_check_btn.configure(state="disabled")
+            self.update_status_var.set("Updates are installed for the packaged app only.")
+        self._sync_update_ui()
+
+    def _toggle_updates(self):
+        self._updates_open = not getattr(self, "_updates_open", False)
+        if self._updates_open:
+            self._updates_body.pack(fill="x")
+            self._updates_toggle.configure(text="▾  Updates")
+            if getattr(self, "_min_height", None):
+                self._ensure_height_for_display()
+        else:
+            self._updates_body.pack_forget()
+            self._updates_toggle.configure(text="▸  Updates")
+            if getattr(self, "_min_height", None) and not self._display_open:
+                self._restore_min_height()
+
+    def _sync_update_ui(self):
+        staged = self._update_staged
+        ready = staged is not None and not self._converting and not self._update_checking and not self._update_applying
+        try:
+            if staged is not None:
+                self.update_summary_var.set(f"Installed {__version__} · version {staged.version} ready")
+                if not self.update_restart_btn.winfo_ismapped():
+                    self.update_restart_btn.pack(side="right")
+                self.update_restart_btn.configure(state="normal" if ready else "disabled")
+            else:
+                self.update_summary_var.set(f"Installed {__version__}" + (" · checking…" if self._update_checking else ""))
+                self.update_restart_btn.pack_forget()
+            text = self._update_status
+            if staged is not None and self._converting:
+                text = f"{text} Restart and update waits until the conversion finishes.".strip()
+            if staged is not None and self._updater.needs_elevation():
+                text += " Windows will ask for permission to install it."
+            if self._updater.supported or text:
+                self.update_status_var.set(text)
+            self.update_check_btn.configure(state="disabled" if self._update_checking or not self._updater.supported else "normal")
+        except tk.TclError:
+            pass
+
+    def _start_updates(self):
+        outcome = self._updater.consume_outcome() if self._updater.supported else None
+        if outcome is not None:
+            text, error = app_update.outcome_text(outcome, app_update.CONVERTER.display)
+            self._update_status = text
+            self._append_log(text)
+            self._set_status(text, "bad" if error else "ok")
+            self._update_staged = self._updater.staged()
+        app_update.note_started(sys.argv[1:], app_update.CONVERTER, __version__)
+        if self._updater.supported:
+            delay = app_update.FIRST_CHECK_DELAY_S
+            try:
+                delay = max(1.0, float(os.environ.get("SENSORZ_UPDATE_FIRST_CHECK_S", delay)))
+            except ValueError:
+                pass
+            self._update_job = self.after(int(delay * 1000), self._update_tick)
+        self._sync_update_ui()
+
+    def _update_tick(self):
+        """Every 15 s: refresh, run the daily check when due, and run a test action when one is set."""
+        if self._closing:
+            return
+        if self._updater.auto and self._updater.due() and not self._update_checking:
+            self._update_check(manual=False)
+        self._sync_update_ui()
+        action = self._update_test_action
+        if action and self._update_staged is not None and not self._converting and not self._update_checking:
+            self._update_test_action = ""
+            if action == "restart":
+                self._update_restart()
+            elif action == "exit":
+                self._on_close()
+                return
+        try:
+            self._update_job = self.after(15000, self._update_tick)
+        except tk.TclError:
+            self._update_job = None
+
+    def _on_auto_update_toggled(self):
+        self._updater.set_auto(bool(self.auto_update_var.get()))
+        if self.auto_update_var.get() and self._updater.due() and not self._update_checking:
+            self.after(3000, lambda: self._update_check(manual=False))
+
+    def _update_check(self, manual=True):
+        if self._update_checking or self._update_applying or not self._updater.supported:
+            return
+        self._update_checking = True
+        if manual:
+            self._update_status = "Checking for updates…"
+        self._sync_update_ui()
+
+        def progress(done, total):
+            if total:
+                self._safe_after(self._on_update_progress, done * 100 // total)
+
+        def work():
+            try:
+                result = self._updater.check(manual=manual, progress=progress, cancel=self._update_cancel)
+            except Exception as exc:  # noqa: BLE001 - a check must never break the app
+                result = app_update.CheckResult(
+                    f"The update check failed ({type(exc).__name__}).", error=app_update.UpdateError("http", str(exc))
+                )
+            self._safe_after(self._on_update_done, result, manual)
+
+        threading.Thread(target=work, name="update-check", daemon=True).start()
+
+    def _on_update_progress(self, percent):
+        self._update_status = f"Downloading the update… {percent}%"
+        self._sync_update_ui()
+
+    def _on_update_done(self, result, manual):
+        self._update_checking = False
+        if result.error is not None:
+            if manual or result.error.kind in ("invalid", "disk"):
+                self._update_status = result.message
+            elif self._update_staged is None:
+                self._update_status = ""
+        elif manual or not result.quiet:
+            self._update_status = result.message
+        if result.staged is not None:
+            self._update_staged = result.staged
+            self._update_status = self._update_ready_text(result.staged.version)
+            if self._update_announced != result.staged.version:
+                self._update_announced = result.staged.version
+                self._append_log(self._update_status)
+        self._sync_update_ui()
+
+    def _update_ready_text(self, version):
+        if self._updater.auto and not self._updater.needs_elevation():
+            return f"Version {version} is ready. It is installed when you close the app, or now with Restart and update."
+        return f"Version {version} is ready. Use Restart and update to install it."
+
+    def _update_backups(self):
+        return [p for p in (settings_path(), APP_DIR / ".iq_eta_calibration.json") if p.is_file()]
+
+    def _update_install(self, restart):
+        staged = self._update_staged
+        if staged is None:
+            return "No update is ready."
+        try:
+            plan = self._updater.prepare_install(
+                staged, restart=restart, helper_source=app_update.helper_source(),
+                backup=self._update_backups(), app_pid=os.getpid(),
+            )
+            self._updater.launch_helper(plan)
+        except app_update.UpdateError as exc:
+            self._update_staged = self._updater.staged()
+            return exc.message
+        except OSError as exc:
+            return f"The update could not be started ({exc.strerror or exc})."
+        self._update_applying = True
+        return None
+
+    def _update_restart(self):
+        if self._converting:
+            self._update_status = "Restart and update waits until the conversion finishes."
+            self._sync_update_ui()
+            return
+        error = self._update_install(restart=True)
+        if error:
+            self._update_status = error
+            self._sync_update_ui()
+            return
+        self._append_log("Installing the update; the app restarts.")
+        self._on_close()
+
     def _toggle_display(self):
         self._display_open = not self._display_open
         if self._display_open:
@@ -1396,14 +1627,29 @@ class IQConverterGUI(_TkBase):
             pass
         return "break"
 
+    def _install_on_close_allowed(self):
+        """A ready update is installed on close only with automatic updates on, no conversion and no permission prompt."""
+        return (
+            not self._closing
+            and not self._update_applying
+            and self._update_staged is not None
+            and self._updater.auto
+            and not self._converting
+            and not self._updater.needs_elevation()
+        )
+
     def _on_close(self):
+        # Decided before anything stops.
+        if self._install_on_close_allowed():
+            self._update_install(restart=False)
+        self._update_cancel.set()
         self._closing = True
         self._converting = False
         self._job_id += 1
         self._inspect_token += 1
         # Stop the worker's chunk loop; a partial PNG is never left behind.
         self._cancel_event.set()
-        for job in (self._timer_job, self._pump_job, getattr(self, "_preload_job", None)):
+        for job in (self._timer_job, self._pump_job, getattr(self, "_preload_job", None), self._update_job):
             if job is not None:
                 try:
                     self.after_cancel(job)
@@ -2137,10 +2383,34 @@ def run_headless(argv):
     return code
 
 
+def _selftest(out):
+    """After an update: load everything a conversion needs and open Tk once, without showing a window."""
+    import h5py  # noqa: F401
+    import PIL.Image  # noqa: F401
+
+    engine().preload_engine()
+    root = tk.Tk()
+    root.withdraw()
+    root.update_idletasks()
+    root.destroy()
+    app_update.write_selftest_result(out, app_update.CONVERTER, __version__)
+    return 0
+
+
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     if "--input" in argv:
         return run_headless(argv)
+    if argv[:1] == [app_update.SELFTEST_FLAG] and len(argv) > 1:
+        return _selftest(argv[1])
+    if not app_update.acquire_instance_lock(app_update.CONVERTER):
+        from tkinter import messagebox
+
+        root = tk.Tk()
+        root.withdraw()
+        messagebox.showinfo(APP_NAME, f"{APP_NAME} is already open.", parent=root)
+        root.destroy()
+        return 0
     # Must run before Tk root exists so the taskbar groups under our icon, not pythonw.exe.
     set_app_user_model_id()
     enable_dpi_awareness()
@@ -2150,6 +2420,7 @@ def main(argv=None):
     except OSError:
         pass
     app = IQConverterGUI()
+    app.after(300, app._start_updates)
     app.mainloop()
     return 0
 

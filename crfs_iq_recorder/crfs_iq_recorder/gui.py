@@ -473,6 +473,15 @@ class MainWindow(QMainWindow):
         self.link_status.setObjectName("linkStatusIdle")
         self.statusBar().addWidget(self.link_status, 1)
         self.statusBar().setSizeGripEnabled(True)
+        from .updates import UpdateController
+
+        self._updates = UpdateController(self, sys.argv[1:])
+        self.update_btn = QPushButton("Restart and update")
+        self.update_btn.setObjectName("ghost")
+        self.update_btn.setVisible(False)
+        self.update_btn.clicked.connect(lambda: self._updates.restart_and_update())
+        self.statusBar().addPermanentWidget(self.update_btn)
+        self._updates.changed.connect(self._sync_update_button)
         self._restore_session_widgets()
         self._apply_mode_fields()
         self._refresh_size()
@@ -1157,7 +1166,47 @@ class MainWindow(QMainWindow):
         if self._sftp_win is not None:
             self._sftp_win.apply_theme()
 
+    def _sync_update_button(self) -> None:
+        ready = self._updates.staged is not None
+        self.update_btn.setVisible(ready)
+        self.update_btn.setEnabled(self._updates.can_restart())
+        self.update_btn.setToolTip(
+            (self._updates.blocked_text() or f"Install version {self._updates.staged.version} now. The app restarts.")
+            if ready else ""
+        )
+
+    def update_blockers(self) -> list[str]:
+        """Work an update must not interrupt (empty when installing is safe now)."""
+        from .worker_threads import tracked_workers
+
+        reasons: list[str] = []
+        if self.capture_busy_reason():
+            reasons.append("the recording")
+        runner = self._cellular
+        if runner.active():
+            reasons.append("the Excel Collection (running, paused or scheduled)")
+        elif runner.background_jobs():
+            reasons.append("the collection's downloads and checks")
+        if self._manual_download is not None and self._manual_download.busy():
+            reasons.append("the download")
+        transfers = [w for w in tracked_workers() if callable(getattr(w, "remote_paths", None))]
+        if transfers and "the download" not in reasons:
+            reasons.append("the download")
+        if self._sftp_win is not None and getattr(self._sftp_win, "_folder_delete", ""):
+            reasons.append("the folder delete")
+        if self._excel_flush_in_flight:
+            reasons.append("the Excel update")
+        if self._merge.is_busy():
+            reasons.append("the merge")
+        if self.spectrograms is not None and getattr(self.spectrograms, "_proc", None) is not None:
+            reasons.append("the spectrogram")
+        if self._clock_monitor.running:
+            reasons.append("the sensor clock check")
+        return reasons
+
     def closeEvent(self, event) -> None:  # noqa: N802
+        # Decided before anything shuts down: an update is installed only when nothing was in progress.
+        self._updates.on_close()
         self._alive = False
         self._capture_session_into_conn()
         save_settings(self._conn.persistable())
@@ -1923,7 +1972,7 @@ class MainWindow(QMainWindow):
             self.log("Could not read the sensor's details. See details.")
 
     def _open_settings(self) -> None:
-        dialog = ConnectionDialog(self._conn, self)
+        dialog = ConnectionDialog(self._conn, self, updates=self._updates)
         dialog.test_requested.connect(self._test_connection)
         if dialog.exec():
             self._conn = dialog.result_state()
@@ -4013,6 +4062,7 @@ def run(*, demo: bool = False) -> int:
         window._download_dir_unusable = True
         window.log("The download folder cannot be used. Check Settings.", level="error")
     window.show()
+    QTimer.singleShot(0, window._updates.start)
     rc = app.exec()
     # Worker threads must be finished before Python deletes their QThread
     # objects, otherwise Qt aborts the process with 0xC0000409 on every exit

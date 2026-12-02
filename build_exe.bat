@@ -30,6 +30,11 @@ if errorlevel 1 goto :error
 if errorlevel 1 goto :error
 
 echo.
+echo Building the update helper (update_helper.spec)...
+"venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean --workpath build\update_helper update_helper.spec
+if errorlevel 1 goto :error
+
+echo.
 echo Building executable (IQ_Spectrogram_Converter.spec)...
 "venv\Scripts\python.exe" -m PyInstaller --noconfirm --clean IQ_Spectrogram_Converter.spec
 if errorlevel 1 goto :error
