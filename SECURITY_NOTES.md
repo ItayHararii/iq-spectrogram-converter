@@ -1,7 +1,7 @@
 # Security notes - IQ Spectrogram Converter
 
 Why Windows warns when the EXE is opened, what was checked, what was changed,
-and what is still needed. Written for release 1.4.0; hash and version updated for 1.10.0 (2 December 2026; still unsigned - no certificate on the build PC).
+and what is still needed. Written for release 1.4.0; hash and version updated for 1.10.1 (2 December 2026; still unsigned - no certificate on the build PC).
 
 ## Why Windows shows a warning
 
@@ -135,10 +135,10 @@ Use these details for the current build:
 | --- | --- |
 | Product name | IQ Spectrogram Converter |
 | Publisher / company | Sensorz |
-| Version | 1.10.0 |
+| Version | 1.10.1 |
 | File name | IQ_Spectrogram_Converter.exe |
-| Size | 83,209,726 bytes (79 MB) |
-| SHA-256 | 531870EA81B5EC6488C4106C77A23E24E14B66FBB1BCF77505112F738E0AAB99 |
+| Size | 83,209,127 bytes (79 MB) |
+| SHA-256 | 602457DDFD108B18796F89DD8A3977E57B6A75E075BEB0325FA2239CEA899DBD |
 | Build tool | PyInstaller 6.22.0, Python 3.13.14, one-file, windowed, no UPX |
 | What it does | Reads an IQ recording (WAVE, XDAT, NCP, HDF5, SigMF or raw IQ), computes an STFT, writes a PNG spectrogram. Reads (never writes) the IQ Recorder's manifest and history files to label the requested frequency range. With automatic updates on (off by default), it reads this repository's public release list from api.github.com once a day and downloads signed releases from github.com; otherwise no network access. No installer, no registry changes. Settings are stored in a JSON file next to the EXE; a matplotlib cache and the update files under %LOCALAPPDATA%\IQ Spectrogram Converter. |
 

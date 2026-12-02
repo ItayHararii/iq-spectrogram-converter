@@ -84,6 +84,35 @@ def test_name_has_no_sensor_brand(app):
     assert not hasattr(app, "folder_button"), "Convert folder is replaced by the folder input"
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Win32 window styles")
+def test_no_window_is_always_on_top_of_other_apps(app):
+    import ctypes
+
+    user32 = ctypes.windll.user32
+    WS_EX_TOPMOST = 0x8
+
+    def topmost(widget):
+        return bool(user32.GetWindowLongW(user32.GetAncestor(widget.winfo_id(), 2), -20) & WS_EX_TOPMOST)
+
+    combos = (app.cmap_combo, app.raw_rate_unit_combo, app.raw_type_combo)
+    for combo in combos:
+        # What ttk's Post does on Windows, then the close: the popdown must not stay topmost.
+        popdown = app.tk.call("ttk::combobox::PopdownWindow", combo)
+        combo.event_generate("<ButtonPress-1>")
+        _pump(app, 0.1)
+        app.tk.call("wm", "attributes", popdown, "-topmost", 1)
+        app.tk.call("event", "generate", popdown, "<Unmap>")
+        assert app.tk.call("wm", "attributes", popdown, "-topmost") == 0
+    # Tk rebuilds the main window's frame on these; a topmost popdown dragged it on top.
+    app._set_window_icon()
+    app.resizable(True, True)
+    app.apply_theme()
+    _pump(app, 0.1)
+    assert app.wm_attributes("-topmost") == 0
+    assert not topmost(app), "the Converter floats above other apps"
+    assert not topmost(app._settings_win)
+
+
 def test_a_folder_is_an_input_and_converts_every_recording(app, tmp_path):
     folder = tmp_path / "recordings עברית"
     folder.mkdir()

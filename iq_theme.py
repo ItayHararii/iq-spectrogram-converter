@@ -592,11 +592,29 @@ def apply_option_db(root: tk.Misc, p: Palette) -> None:
             pass
 
 
+def unpin_combobox_popdown(combo: ttk.Combobox, popdown: str | None = None) -> None:
+    """Undo ttk's `-topmost 1` on the popdown, now and after every close.
+
+    A topmost popdown pulls its owner, the app window, into the always-on-top band whenever Tk
+    rebuilds that window's frame (icon, resizable); the popdown is owned, so it still opens above
+    the app.
+    """
+    try:
+        if popdown is None:
+            popdown = combo.tk.call("ttk::combobox::PopdownWindow", combo)
+        combo.tk.call("wm", "attributes", popdown, "-topmost", 0)
+        if not combo.tk.call("bind", popdown, "<Unmap>"):
+            combo.tk.call("bind", popdown, "<Unmap>", f"+catch {{wm attributes {popdown} -topmost 0}}")
+    except tk.TclError:
+        pass
+
+
 def color_combobox_popdown(combo: ttk.Combobox, p: Palette) -> None:
     try:
         popdown = combo.tk.call("ttk::combobox::PopdownWindow", combo)
     except tk.TclError:
         return
+    unpin_combobox_popdown(combo, popdown)
     try:
         combo.tk.call(
             popdown,

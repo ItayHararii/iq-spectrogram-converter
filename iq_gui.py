@@ -82,7 +82,7 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.10.0"
+__version__ = "1.10.1"
 # Converts IQ recordings from any sensor that writes these formats (same Sensorz look as the IQ Recorder).
 APP_NAME = "IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
@@ -1321,6 +1321,8 @@ class IQConverterGUI(_TkBase):
             state="readonly", width=13,
         )
         self.raw_type_combo.pack(side="left", padx=(8, 0))
+        for combo in (self.raw_rate_unit_combo, self.raw_type_combo):
+            hook_combobox_popdown(combo, current_palette)
         row2 = ttk.Frame(body, style="Surface.TFrame")
         row2.pack(fill="x", pady=(8, 0))
         ttk.Label(row2, text="Centre MHz (optional)", style="Field.TLabel").pack(side="left")
