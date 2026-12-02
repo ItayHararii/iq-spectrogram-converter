@@ -28,6 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,9 +148,14 @@ def cmd_publish(args) -> None:
     gh("release", "edit", tag, "--repo", REPO, "--draft=false")
     feed = app_update.Feed(api_base=app_update.API_BASE)
     for kind in assets:
-        offer = app_update.find_offer(feed, product, (0, 0, 0), kind)
+        offer = None
+        for _attempt in range(7):  # GitHub's public API can lag a few seconds behind a publish
+            offer = app_update.find_offer(feed, product, (0, 0, 0), kind)
+            if offer is not None and offer.version_text == version:
+                break
+            time.sleep(10)
         if offer is None or offer.version_text != version:
-            print(f"WARNING: an anonymous check does not offer {version} ({kind}) yet; GitHub may still be updating.")
+            print(f"WARNING: an anonymous check does not offer {version} ({kind}) yet; check again in a few minutes.")
         else:
             print(f"Discoverable: {product.display} {version} ({kind}) is offered to older versions.")
     print(f"Done: https://github.com/{REPO}/releases/tag/{tag}")
