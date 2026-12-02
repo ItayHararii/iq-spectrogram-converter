@@ -54,6 +54,9 @@ class FakeUpdater:
     def consume_outcome(self):
         return None
 
+    def state(self):
+        return {}
+
     def prepare_install(self, staged, *, restart, helper_source, backup=(), app_pid=None, app_args=()):
         self.installs.append(restart)
         assert any(Path(p).name.endswith(".json") for p in backup) or backup == []

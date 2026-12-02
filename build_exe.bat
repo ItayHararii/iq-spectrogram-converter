@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-title Build CRFS IQ Spectrogram Converter EXE
+title Build IQ Spectrogram Converter EXE
 
 echo ============================================
 echo   Build standalone EXE

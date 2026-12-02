@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""One-file Windows build for CRFS IQ Spectrogram Converter.
+"""One-file Windows build for IQ Spectrogram Converter.
 
 Double-click dist/IQ_Spectrogram_Converter.exe. Startup of a one-file EXE is
 dominated by unpacking the bundle into %TEMP% on every launch (and by the
@@ -34,7 +34,7 @@ from PyInstaller.utils.win32.versioninfo import (
 
 root = Path(SPECPATH)
 
-APP_NAME = "CRFS IQ Spectrogram Converter"
+APP_NAME = "IQ Spectrogram Converter"
 COMPANY = "Sensorz"
 EXE_NAME = "IQ_Spectrogram_Converter"
 

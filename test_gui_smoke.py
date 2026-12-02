@@ -49,9 +49,9 @@ def main() -> int:
     app.update_idletasks()
     app.update()
 
-    app._toggle_display()
+    app._open_settings()
     app.update()
-    app._toggle_display()
+    app._close_settings()
     app.update()
 
     app.destroy()

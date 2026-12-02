@@ -86,6 +86,8 @@ class Product:
     exe_name: str
     inno_app_id: str | None
     data_folder: str
+    # Earlier names of data_folder: an update started by an older version reports there.
+    legacy_folders: tuple[str, ...] = ()
 
     def tag_version(self, tag: str) -> tuple[int, ...] | None:
         match = re.fullmatch(self.tag_pattern, str(tag or ""))
@@ -120,7 +122,8 @@ CONVERTER = Product(
     installer_asset=None,
     exe_name="IQ_Spectrogram_Converter.exe",
     inno_app_id=None,
-    data_folder="CRFS IQ Spectrogram Converter",
+    data_folder="IQ Spectrogram Converter",
+    legacy_folders=("CRFS IQ Spectrogram Converter",),
 )
 PRODUCTS = {RECORDER.id: RECORDER, CONVERTER.id: CONVERTER}
 
@@ -498,6 +501,11 @@ def data_dir(product: Product) -> Path:
     return base / product.data_folder / "updates"
 
 
+def legacy_data_dirs(product: Product) -> list[Path]:
+    base = Path(os.environ.get("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    return [base / name / "updates" for name in product.legacy_folders]
+
+
 def folder_writable(folder: Path) -> bool:
     probe = Path(folder) / f".sensorz_update_probe_{os.getpid()}"
     try:
@@ -533,6 +541,39 @@ def acquire_instance_lock(product: Product) -> bool:
         return False
     _instance_handles.append(handle)
     return True
+
+
+def _process_images() -> list[str]:
+    """Full image paths of the running processes this user can query (Windows)."""
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    kernel32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    count = 4096
+    while True:
+        arr = (wintypes.DWORD * count)()
+        used = wintypes.DWORD()
+        if not kernel32.K32EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(used)):
+            return []
+        n = used.value // ctypes.sizeof(wintypes.DWORD)
+        if n < count:
+            break
+        count *= 2
+    images = []
+    for pid in arr[:n]:
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            continue
+        size = wintypes.DWORD(32768)
+        buf = ctypes.create_unicode_buffer(size.value)
+        if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+            images.append(buf.value)
+        kernel32.CloseHandle(handle)
+    return images
 
 
 # ---------------------------------------------------------------------------
@@ -614,9 +655,23 @@ class Updater:
         self.exe_path = Path(exe_path or sys.executable).resolve()
         self.kind, self.scope = install_kind(product, exe_path)
         self.state_dir = Path(state_dir or data_dir(product))
+        self.legacy_dirs = [] if state_dir else legacy_data_dirs(product)
         self.feed = feed or Feed()
         self._log = log or (lambda _text: None)
         self._lock = threading.Lock()
+        self._adopt_legacy_state()
+
+    def _adopt_legacy_state(self) -> None:
+        """After a rename of the data folder: keep the customer's choice (automatic updates, failed versions)."""
+        if self.state_path.exists():
+            return
+        for folder in self.legacy_dirs:
+            old = _read_json(folder / "state.json")
+            if old:
+                keep = {k: old[k] for k in ("auto", "failed", "pending", "last_check") if k in old}
+                with contextlib.suppress(OSError):
+                    _write_json(self.state_path, keep)
+                return
 
     # ------------------------------------------------------------------ state
     @property
@@ -876,8 +931,16 @@ class Updater:
         """What the helper reported (once). Also settles an update whose helper was stopped midway."""
         outcome_path = self.state_dir / "outcome.json"
         data = _read_json(outcome_path)
+        for folder in self.legacy_dirs:
+            if not data and (folder / "outcome.json").exists():
+                # The update was installed by an older version, which reports in its own folder.
+                outcome_path = folder / "outcome.json"
+                data = _read_json(outcome_path)
         state = self.state()
         pending = state.get("pending") if isinstance(state.get("pending"), dict) else None
+        if not data and pending and self._helper_running():
+            # The helper is still checking this start (it may yet put the previous version back): not settled here.
+            return None
         if not data and pending:
             age = utc_now() - (_parse_iso(pending.get("at")) or utc_now())
             if version_text(self.current) == pending.get("to"):
@@ -907,11 +970,23 @@ class Updater:
             self._clean_after_update()
         return outcome
 
+    def _helper_running(self) -> bool:
+        """True while an update helper started from this product's update folders is still running."""
+        folders = [self.state_dir, *self.legacy_dirs]
+        images = [p / HELPER_NAME for f in folders if (f / "apply").is_dir() for p in (f / "apply").iterdir() if p.is_dir()]
+        if not images or sys.platform != "win32":
+            return False
+        wanted = {os.path.normcase(str(p)) for p in images}
+        return any(os.path.normcase(image) in wanted for image in _process_images())
+
     def _clean_after_update(self) -> None:
         previous = self.exe_path.with_name(self.exe_path.name + ".previous")
         with contextlib.suppress(OSError):
             previous.unlink()
         shutil.rmtree(self.state_dir / "apply", ignore_errors=True)
+        for folder in self.legacy_dirs:
+            for leftover in ("staging", "apply", "rollback"):
+                shutil.rmtree(folder / leftover, ignore_errors=True)
         rollback = self.state_dir / "rollback"
         for child in rollback.iterdir() if rollback.is_dir() else []:
             if child.name != self.current_text:
@@ -938,8 +1013,14 @@ def note_started(argv: list[str], product: Product, version: str) -> None:
     token = argv[index + 1] if index + 1 < len(argv) else ""
     if not re.fullmatch(r"[0-9a-f]{32}", token):
         return
+    marker = {"product": product.id, "version": version, "pid": os.getpid()}
     with contextlib.suppress(OSError):
-        _write_json(data_dir(product) / f"startup-{token}.json", {"product": product.id, "version": version, "pid": os.getpid()})
+        _write_json(data_dir(product) / f"startup-{token}.json", marker)
+    for folder in legacy_data_dirs(product):
+        # A helper started by a version that used an older folder name waits there.
+        if folder.is_dir():
+            with contextlib.suppress(OSError):
+                _write_json(folder / f"startup-{token}.json", marker)
 
 
 def helper_source() -> Path:

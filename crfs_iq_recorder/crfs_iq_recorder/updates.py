@@ -73,7 +73,8 @@ class UpdateController(QObject):
             self.status = self._ready_text(self.staged.version)
 
     # ------------------------------------------------------------------ lifecycle
-    def start(self) -> None:
+    def _show_outcome(self) -> None:
+        """The helper's result, once (after a restart it arrives a few seconds after the window opens)."""
         outcome = self.updater.consume_outcome() if self.updater.supported else None
         if outcome is not None:
             text, error = self.core.outcome_text(outcome, self.core.RECORDER.display)
@@ -82,6 +83,9 @@ class UpdateController(QObject):
             self.window.statusBar().showMessage(text, 20000)
             diag("update_outcome", outcome.result, **{"from": outcome.from_version, "to": outcome.to_version, "message": outcome.message})
             self.staged = self.updater.staged()
+
+    def start(self) -> None:
+        self._show_outcome()
         self.core.note_started(self.argv, self.core.RECORDER, __version__)
         if not self.updater.supported:
             return
@@ -185,6 +189,8 @@ class UpdateController(QObject):
         return "Restart and update waits until " + ", ".join(reasons) + (" finishes." if len(reasons) == 1 else " finish.") if reasons else ""
 
     def _on_idle_tick(self) -> None:
+        if self.updater.supported and self.updater.state().get("pending"):
+            self._show_outcome()
         self.changed.emit()
         if self.test_action and self.can_restart():
             action, self.test_action = self.test_action, ""

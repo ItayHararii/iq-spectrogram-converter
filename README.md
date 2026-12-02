@@ -1,16 +1,18 @@
-# CRFS IQ Spectrogram Converter
+# IQ Spectrogram Converter
 
-Sister app of the CRFS IQ Recorder (same Sensorz look, light and dark theme, status bar). Current version: 1.8.0.
+Turns IQ recordings from any sensor into spectrum and spectrogram PNGs. Same Sensorz look as the IQ Recorder (light and dark theme, status bar). Current version: 1.9.0.
 
-**Automatic updates (1.8.0):** the **Updates** panel shows the installed version, an **Automatic updates** switch (off until turned on, remembered), **Check for updates** and **Restart and update**. With the switch on, the app checks the Converter's signed GitHub releases shortly after start and once a day, downloads a new version in the background and installs it when the app is closed (never during a conversion); if the new version does not start, the previous EXE is put back. Details, the release steps and the signing key: [UPDATES.md](UPDATES.md). Only one copy of the app runs at a time per user.
+**Using it (1.9.0):** drop an IQ recording or a folder of recordings onto the window, or use **Browse** to choose a recording or a folder. A folder converts every recording in it, one PNG each (the button says *Convert 12 recordings*). **⚙ Settings**, top right next to the theme toggle, holds the display options (colormap, frequency smoothing, dB scale, range markers, open when done, recorder history) and **Updates**.
 
-Turns an IQ recording into a PNG. It reads every format the CRFS IQ Recorder can request from the sensor (since 1.7.0):
+**Automatic updates (since 1.8.0):** Settings → Updates shows the installed version, an **Automatic updates** switch (off until turned on, remembered) and **Check for updates**; **Restart and update** appears in the header when a new version is ready. With the switch on, the app checks its signed GitHub releases shortly after start and once a day, downloads a new version in the background and installs it when the app is closed (never during a conversion); if the new version does not start, the previous EXE is put back. Details, the release steps and the signing key: [UPDATES.md](UPDATES.md). Only one copy of the app runs at a time per user.
+
+Formats read:
 
 | Format | File | How the samples are read |
 | --- | --- | --- |
-| WAVE | `.wav` | Stereo, I on the left channel and Q on the right. Centre, bandwidth and receiver from the CRFS `meta` chunk. Mono files and ordinary audio are not supported. |
+| WAVE | `.wav` | Stereo, I on the left channel and Q on the right. Centre, bandwidth and receiver from the sensor's `meta` chunk when the file has one. Mono files and ordinary audio are not supported. |
 | XDAT | `.xdat` with its `.xhdr` | The `.xhdr` the sensor writes beside the samples says how they are stored (int16 interleaved I/Q, little-endian, one channel) and gives the sample rate, centre, bandwidth, start time and sensor serial. Without the `.xhdr` the file is refused. Choosing or dropping the `.xhdr` or `.xmrk` converts its `.xdat`. |
-| NCP | `.ncp` | CRFS Node Communication Protocol packets. Each packet holds one block of int16 I/Q with its centre frequency, sample rate and start time; the blocks are joined in order. A gap between blocks, or a cut-short last packet, is reported in the log and under the file name; a file whose centre frequency or sample rate changes between blocks is refused. Checked on 16 real sensor recordings. |
+| NCP | `.ncp` | Node Communication Protocol packets. Each packet holds one block of int16 I/Q with its centre frequency, sample rate and start time; the blocks are joined in order. A gap between blocks, or a cut-short last packet, is reported in the log and under the file name; a file whose centre frequency or sample rate changes between blocks is refused. Checked on 16 real sensor recordings. |
 | HDF5 | `.h5`, `.hdf5` | An I/Q data set in the ITU-R SM.2117 layout (attribute `ITU-R data set class` = `I/Q`, with sampling and carrier frequency), including multi-sector recordings and the flat `Channel_one.Real` / `Channel_one.Imag` members a Narda SignalShark writes (1.7.1; checked on a real 8 s SignalShark 3330 recording). Other data sets in the file (for example a spectrum) are ignored. Any other HDF5 layout is refused with a list of what the file holds. |
 
 A value the file does not state stays unknown (for example the absolute frequency axis); nothing is taken from the file name.
@@ -24,28 +26,28 @@ Large files are read in chunks, so the whole capture does not have to sit in RAM
 
 ### Frequency axis and requested range
 
-When the file gives its centre frequency (a WAVE's CRFS `meta` chunk, the `.xhdr` of an XDAT, the packets of an NCP, the attributes of an HDF5 data set), the axis shows absolute RF frequency around it, at full precision (a capture centred at 1842.5 MHz shows 1842.5 MHz in the middle). Without a centre frequency the axis stays as the offset from the centre and says that the absolute frequency is unknown.
+When the file gives its centre frequency (a WAVE's `meta` chunk, the `.xhdr` of an XDAT, the packets of an NCP, the attributes of an HDF5 data set), the axis shows absolute RF frequency around it, at full precision (a capture centred at 1842.5 MHz shows 1842.5 MHz in the middle). Without a centre frequency the axis stays as the offset from the centre and says that the absolute frequency is unknown.
 
 Every PNG marks the recording's frequency range on both plots (on by default; "Mark frequency ranges" in Display, or `--no-range-markers`):
 
-- **Requested range**: magenta dashed lines at the requested start and end, with tags such as `Requested start 1805 MHz`. The request comes from the CRFS IQ Recorder: first the `<recording>.cellular.json` manifest beside the WAV, otherwise the Recorder's recording history. It is used only when the match is unambiguous (same recording name, same receiver, and the same centre frequency as the file). Duplicate or conflicting records, or a file without a centre frequency, leave the request unmarked and the legend says why.
+- **Requested range**: magenta dashed lines at the requested start and end, with tags such as `Requested start 1805 MHz`. The request comes from the IQ Recorder: first the `<recording>.cellular.json` manifest beside the WAV, otherwise the Recorder's recording history. It is used only when the match is unambiguous (same recording name, same receiver, and the same centre frequency as the file). Duplicate or conflicting records, or a file without a centre frequency, leave the request unmarked and the legend says why.
 - **Sensor-reported range**: white dotted lines from the centre frequency and the bandwidth in the file's metadata. Drawn when no request was matched, or when it differs from the request; labelled "Sensor-reported", never "Requested".
 - A boundary outside the displayed span gets no line. An edge tag shows its value instead, for example `◀ Requested start 3300 MHz (outside view)`.
 
 The legend under the plots lists the requested range, the sensor-reported bandwidth, the centre, the sample rate in MS/s and the displayed span in MHz. The displayed span equals the sample rate for complex IQ; it is not a measured bandwidth. The markers show the requested boundaries; they do not prove uniform sensitivity, exact filter edges or complete capture. Only the axis labels, lines and text change: the spectrum and spectrogram values are the same as without markers.
 
-The Recorder history is found automatically on a PC where the CRFS IQ Recorder is installed (in the user's local app data). On other PCs set "Recorder history" in Display, or the `IQ_RECORDER_HISTORY` environment variable, to a copy of that file; with neither, manifests beside the WAVs are still used. The history and manifests are only read.
+The Recorder history is found automatically on a PC where the IQ Recorder is installed (in the user's local app data). On other PCs set "Recorder history" in Settings, or the `IQ_RECORDER_HISTORY` environment variable, to a copy of that file; with neither, manifests beside the WAVs are still used. The history and manifests are only read.
 
 Split recordings (`name_0001.wav`, `name_0002.wav`, ..., in any of the formats) are converted one part per PNG. When the earlier parts sit in the same folder, a later part's time axis continues from where they ended and the title says so (for example `part 2 from 8.38 s`); otherwise the time axis starts at 0 and the title notes that the earlier parts were not found.
 
-The CRFS IQ Recorder lives in [`crfs_iq_recorder/`](crfs_iq_recorder/). Use that app to start a recording on a sensor and download WAVE files. System layout, recording flow, and how the two apps hand off WAVE files are in [CRFS IQ Recorder architecture](crfs_iq_recorder/docs/ARCHITECTURE.md).
+The IQ Recorder lives in [`crfs_iq_recorder/`](crfs_iq_recorder/). Use that app to start a recording on a sensor and download its files. System layout, recording flow, and how the two apps hand off files are in [the Recorder's architecture](crfs_iq_recorder/docs/ARCHITECTURE.md).
 
 ![Example spectrum and spectrogram](assets/examples/example_spectrum_spectrogram_081608.png)
 
 ## What you can do
 
 - Convert one recording, or every `.wav`, `.xdat`, `.ncp`, `.h5` and `.hdf5` in a folder
-- Drop a file or folder onto the window
+- Drop a recording or a folder onto the window, or browse for either
 - Set RBW in Hz, or use 5 / 15 / 30 / 50 kHz
 - Switch dark / light theme (remembered)
 - Pick a colormap, optional frequency smoothing, and auto or manual dB range
@@ -107,7 +109,7 @@ Windows shows "Unknown publisher" on first open because the EXE is not code-sign
 | `update_helper.py`, `update_helper.spec` | `SensorzUpdateHelper.exe`: installs an update after the app closes, undoes it if needed |
 | `release/` | `publish_update.py` (sign, publish, withdraw releases), `staging_feed.py` (local test feed) |
 | `UPDATES.md` | How updates work and how to publish them |
-| `iq_metadata.py` | CRFS file metadata and requested-range lookup (Recorder manifest / history) |
+| `iq_metadata.py` | The file's own frequency metadata and the requested-range lookup (Recorder manifest / history) |
 | `iq_theme.py` | Light and dark theme |
 | `requirements.txt` | Python packages |
 | `IQ_Spectrogram_Converter.spec` | PyInstaller config (version resource, icon, excludes) |
@@ -117,6 +119,6 @@ Windows shows "Unknown publisher" on first open because the EXE is not code-sign
 | `qa_run.py` | Reusable QA suite (engine, GUI, EXE) |
 | `Start IQ Converter.bat` | Create venv and launch GUI |
 | `assets/` | Icons, logo, example PNG |
-| `crfs_iq_recorder/` | CRFS IQ Recorder |
+| `crfs_iq_recorder/` | The IQ Recorder (a separate app) |
 
 Packages: numpy, matplotlib, scipy, soundfile, h5py (HDF5 recordings), cryptography (update signatures), Pillow, and tkinterdnd2 (drag-and-drop; the GUI still opens if that import fails). seaborn is no longer needed. Tkinter comes with a typical Windows Python install. `build_exe.bat` also installs PyInstaller.

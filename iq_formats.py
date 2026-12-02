@@ -1,4 +1,4 @@
-"""Readers for the IQ recording formats a CRFS sensor writes: WAVE, XDAT, NCP and HDF5.
+"""Readers for common IQ recording formats from monitoring sensors: WAVE, XDAT, NCP and HDF5.
 
 Every reader gives the same view of a recording: I/Q pairs as float32 (I, Q)
 scaled so that +-1.0 is full scale (an int16 sample is divided by 32768, as
@@ -7,11 +7,11 @@ file's own frequency facts as an ``iq_metadata.FileMeta``. Only what the file
 states is used; nothing is taken from file names, and a layout a reader does
 not recognise is refused with what was found instead of being guessed.
 
-- WAVE (``.wav``): stereo, I left and Q right; facts from the CRFS ``meta`` chunk.
+- WAVE (``.wav``): stereo, I left and Q right; facts from the sensor's ``meta`` chunk when present.
 - XDAT (``.xdat``): samples as its ``.xhdr`` (X-COM header, written beside it
   by the sensor) describes them; decoded when that is int16 interleaved
   little-endian I/Q on one channel.
-- NCP (``.ncp``): CRFS Node Communication Protocol packets as the sensor
+- NCP (``.ncp``): Node Communication Protocol packets as the sensor
   stores them. Each ``DSPC`` packet's ``TIME`` field holds one block of int16
   I/Q (``DIQT``) with its centre frequency, sample rate and start time.
 - HDF5 (``.h5``, ``.hdf5``): an I/Q data set as defined by Rec. ITU-R SM.2117
@@ -375,7 +375,7 @@ class _XdatReader(_Int16BlockReader):
 
 
 # ---------------------------------------------------------------------------
-# NCP: CRFS Node Communication Protocol packets
+# NCP: Node Communication Protocol packets
 # ---------------------------------------------------------------------------
 NCP_HEADER = b"\xdd\xcc\xbb\xaa"
 NCP_FOOTER = b"\xaa\xbb\xcc\xdd"
@@ -391,7 +391,7 @@ _NCP_RATE_TOLERANCE = 1e-3
 
 
 def _ncp_mhz(params, whole, milli):
-    """CRFS splits frequencies into whole MHz and a millihertz remainder (FCTR + FCTM)."""
+    """NCP splits frequencies into whole MHz and a millihertz remainder (FCTR + FCTM)."""
     if whole not in params:
         return None
     return float(params[whole]) * 1e6 + float(params.get(milli, 0)) / 1000.0

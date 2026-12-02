@@ -1,8 +1,10 @@
-CRFS IQ Spectrogram Converter
-=============================
+IQ Spectrogram Converter
+========================
 
-Turns a stereo IQ WAV (I left, Q right) into a PNG. Spectrum on top
-(dBFS/bin, average + peak-hold) and spectrogram underneath.
+Turns an IQ recording into a PNG: spectrum on top (dBFS/bin, average +
+peak-hold) and spectrogram underneath. Works with recordings from any
+sensor that writes WAVE (stereo, I left and Q right), XDAT, NCP or HDF5
+(ITU-R SM.2117).
 
 
 RUN THE GUI
@@ -18,26 +20,26 @@ Optional EXE (no Python on the target PC):
   Double-click build_exe.bat
   Then run dist\IQ_Spectrogram_Converter.exe
 
-The EXE is not stored in Git. Attach it to a GitHub Release when you
-share it.
+The EXE is not stored in Git. It is attached to the GitHub Release.
 
 
 USE
 ---
-- Choose a stereo IQ WAV, or drop a file or folder on the window
+- Drop or browse an IQ recording, or a folder of recordings (a folder
+  converts every recording in it, one PNG each)
 - Confirm the output folder (default: IQ Results)
 - Set RBW in Hz, or use 5 / 15 / 30 / 50 kHz
 - Click Convert
 
-Also: Convert folder (WAVs in that folder only), Cancel, dark/light theme,
-drag-and-drop, Open image / Open output folder, Open when done.
-Display options: colormap, frequency smooth (off by default), auto dB.
+Settings (top right, next to the theme toggle): colormap, frequency
+smooth, dB scale, range markers, open when done, and automatic updates.
+Also: Cancel, dark/light theme, Open image / Open output folder.
 
 
 COMMAND LINE
 ------------
 venv\Scripts\python.exe iq_data.py --input file.wav --output "IQ Results" --rbw 15000
-venv\Scripts\python.exe iq_data.py --folder wav_folder --output "IQ Results" --rbw 15000
+venv\Scripts\python.exe iq_data.py --folder recordings --output "IQ Results" --rbw 15000
 
 Optional: --cmap, --freq-smooth, --db-min, --db-max
 
@@ -47,5 +49,5 @@ dist\IQ_Spectrogram_Converter.exe --input file.wav --output "IQ Results" --rbw 1
 
 REQUIREMENTS
 ------------
-Python 3, plus: numpy, matplotlib, scipy, soundfile, Pillow,
-tkinterdnd2 (see requirements.txt).
+Python 3, plus: numpy, matplotlib, scipy, soundfile, h5py, cryptography,
+Pillow, tkinterdnd2 (see requirements.txt).

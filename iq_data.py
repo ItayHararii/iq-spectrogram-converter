@@ -297,7 +297,7 @@ _PART_SUFFIX = re.compile(r"^(?P<stem>.+)_(?P<part>0\d{3})$")
 
 
 def part_time_offset(path):
-    """Where a CRFS split part starts within its recording.
+    """Where a split part starts within its recording.
 
     The sensor splits long recordings into ``<stem>_0001.wav``, ``_0002.wav``,
     ... and every part's own time axis starts at zero. When the earlier parts
@@ -1153,7 +1153,7 @@ def process_file(
     range_markers: mark the requested (or else sensor-reported) range and
     explain the axis under the plot. The frequency axis is absolute RF
     whenever the file's centre frequency is verified, either way.
-    recorder_history: CRFS IQ Recorder history file to look requests up in;
+    recorder_history: IQ Recorder history file to look requests up in;
     None uses IQ_RECORDER_HISTORY or this PC's Recorder (if installed).
     thumbnail_name: also write <output_dir>/<thumbnail_name>, the spectrogram
     alone (no axes, text or markers) at thumbnail_size (width, height) pixels,
@@ -1620,7 +1620,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--recorder-history",
         default=None,
-        help=f"CRFS IQ Recorder history file for the requested ranges (default: ${iq_metadata.HISTORY_ENV} "
+        help=f"IQ Recorder history file for the requested ranges (default: ${iq_metadata.HISTORY_ENV} "
         "or this PC's Recorder)",
     )
     parser.add_argument("--no-range-markers", action="store_true", help="Do not mark requested / sensor-reported ranges")

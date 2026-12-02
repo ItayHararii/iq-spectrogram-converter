@@ -2,10 +2,10 @@
 
 Two sources, kept apart on purpose:
 
-- The file's own CRFS ``meta`` chunk (centre, sensor-reported bandwidth,
+- The file's own ``meta`` chunk (centre, sensor-reported bandwidth,
   sample rate, receiver). Only the RIFF chunk headers and that trailer are
   read; the samples are not touched.
-- The request that produced the recording, from the CRFS IQ Recorder: the
+- The request that produced the recording, from the IQ Recorder: the
   ``<stem>.cellular.json`` manifest next to the WAV, or the Recorder's
   recording history. A request is used only when the match is unambiguous;
   otherwise it is reported as unavailable.

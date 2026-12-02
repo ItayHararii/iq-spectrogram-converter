@@ -1,7 +1,7 @@
-# Security notes - CRFS IQ Spectrogram Converter
+# Security notes - IQ Spectrogram Converter
 
 Why Windows warns when the EXE is opened, what was checked, what was changed,
-and what is still needed. Written for release 1.4.0; hash and version updated for 1.8.0 (2 December 2026; still unsigned - no certificate on the build PC).
+and what is still needed. Written for release 1.4.0; hash and version updated for 1.9.0 (2 December 2026; still unsigned - no certificate on the build PC).
 
 ## Why Windows shows a warning
 
@@ -51,6 +51,12 @@ same as no signature, so it would only mislead users.
 
 ## What changed in this release
 
+1.9.0 renames the app to "IQ Spectrogram Converter" (version resource, window, data
+folder `%LOCALAPPDATA%\IQ Spectrogram Converter`; the old folder is still read for the
+update in progress and the automatic-updates choice), moves Display and Updates into a
+Settings window and accepts a folder as input. No new package, network access or build
+change.
+
 1.8.0 adds automatic updates (see `UPDATES.md`). New network access: when the user
 turns on Automatic updates or presses Check for updates, the app reads the public
 release list of this repository from `api.github.com` (anonymous, about once a day)
@@ -59,7 +65,7 @@ itself, and no token or credential is stored or used. Every download is checked
 against an Ed25519-signed manifest (public key built in; the private key never leaves
 the release PC) before it is installed. New package: `cryptography` (signature check).
 New file: `SensorzUpdateHelper.exe`, bundled inside the EXE and copied to
-`%LOCALAPPDATA%\CRFS IQ Spectrogram Converter\updates` when an update is installed; it
+`%LOCALAPPDATA%\IQ Spectrogram Converter\updates` (1.8.0: `CRFS IQ Spectrogram Converter`) when an update is installed; it
 replaces the EXE after the app has closed and puts the previous one back if the new
 one does not start. A Windows permission prompt appears only when the EXE sits in a
 folder the user cannot change and the user presses Restart and update.
@@ -77,8 +83,8 @@ HDF5 file locking is turned off for the app's own process
 
 1.6.0 (requested-range markers) added no package, no network access and no
 change to the build settings. To label the plots, the app now reads, read-only,
-the CRFS `meta` chunk at the end of the WAV, a `<recording>.cellular.json`
-manifest beside it, and the CRFS IQ Recorder's recording history (by default
+the `meta` chunk at the end of the WAV, a `<recording>.cellular.json`
+manifest beside it, and the IQ Recorder's recording history (by default
 under %LOCALAPPDATA%\CRFS IQ Recorder, or the file named in the settings or the
 `IQ_RECORDER_HISTORY` variable). These files are opened with full sharing so
 the Recorder can keep replacing them, and nothing is written to them.
@@ -86,8 +92,8 @@ the Recorder can keep replacing them, and nothing is written to them.
 The items below were introduced in 1.4.0 and still apply:
 
 - Version resource embedded in the EXE (`IQ_Spectrogram_Converter.spec`):
-  CompanyName "Sensorz", ProductName and FileDescription "CRFS IQ Spectrogram
-  Converter", FileVersion and ProductVersion 1.4.0, LegalCopyright,
+  CompanyName "Sensorz", ProductName and FileDescription "IQ Spectrogram
+  Converter" (since 1.9.0; earlier "CRFS IQ Spectrogram Converter"), FileVersion and ProductVersion 1.4.0, LegalCopyright,
   OriginalFilename. Explorer, Task Manager, and the SmartScreen dialog now show
   a real name instead of blanks.
 - Sensorz icon embedded (`--icon`), UPX compression turned off (UPX-packed
@@ -127,14 +133,14 @@ Use these details for the current build:
 
 | Field | Value |
 | --- | --- |
-| Product name | CRFS IQ Spectrogram Converter |
+| Product name | IQ Spectrogram Converter |
 | Publisher / company | Sensorz |
-| Version | 1.8.0 |
+| Version | 1.9.0 |
 | File name | IQ_Spectrogram_Converter.exe |
-| Size | 83,159,318 bytes (79 MB) |
-| SHA-256 | EFFBEDDF83DD635539EE2C799410AD0E2FA054B08A62DE027F756254FBB57DFC |
+| Size | 83,164,745 bytes (79 MB) |
+| SHA-256 | FB24D0607B566189E36B13B5EC664FEBE8725A356C96CEFBB58D0E0F7FCC6C37 |
 | Build tool | PyInstaller 6.22.0, Python 3.13.14, one-file, windowed, no UPX |
-| What it does | Reads an IQ recording (WAVE, XDAT, NCP or HDF5), computes an STFT, writes a PNG spectrogram. Reads (never writes) the CRFS IQ Recorder's manifest and history files to label the requested frequency range. With automatic updates on (off by default), it reads this repository's public release list from api.github.com once a day and downloads signed releases from github.com; otherwise no network access. No installer, no registry changes. Settings are stored in a JSON file next to the EXE; a matplotlib cache and the update files under %LOCALAPPDATA%\CRFS IQ Spectrogram Converter. |
+| What it does | Reads an IQ recording (WAVE, XDAT, NCP or HDF5), computes an STFT, writes a PNG spectrogram. Reads (never writes) the IQ Recorder's manifest and history files to label the requested frequency range. With automatic updates on (off by default), it reads this repository's public release list from api.github.com once a day and downloads signed releases from github.com; otherwise no network access. No installer, no registry changes. Settings are stored in a JSON file next to the EXE; a matplotlib cache and the update files under %LOCALAPPDATA%\IQ Spectrogram Converter. |
 
 Recompute the hash after every rebuild (`Get-FileHash dist\IQ_Spectrogram_Converter.exe -Algorithm SHA256`);
 a new build is a new file to SmartScreen.

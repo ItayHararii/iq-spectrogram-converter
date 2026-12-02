@@ -260,6 +260,49 @@ def test_outcomes_are_shown_once_and_failures_not_retried(tmp_path, feed):
     assert u2.consume_outcome().result == "updated"
 
 
+def test_renamed_data_folder_keeps_the_choice_and_hears_the_old_helper(tmp_path, monkeypatch):
+    """Converter 1.9.0 renamed its folder; an update started by 1.8.0 reports in the old one."""
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    old = tmp_path / "CRFS IQ Spectrogram Converter" / "updates"
+    old.mkdir(parents=True)
+    (old / "state.json").write_text(json.dumps({"auto": True, "failed": {"1.8.5": {"reason": "x"}}, "staged": {"version": "1.9.0"}}))
+    (old / "outcome.json").write_text(json.dumps({"result": "updated", "from": "1.8.0", "to": "1.9.0"}))
+    exe = tmp_path / "app" / "IQ_Spectrogram_Converter.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"x")
+    u = au.Updater(au.CONVERTER, "1.9.0", exe_path=exe)
+    assert u.state_dir == tmp_path / "IQ Spectrogram Converter" / "updates"
+    assert u.auto is True and "1.8.5" in u.failed_versions(), "the customer's choice is kept"
+    assert "staged" not in u.state(), "nothing half-finished is carried over"
+    outcome = u.consume_outcome()
+    assert outcome is not None and outcome.result == "updated" and not (old / "outcome.json").exists()
+    token = "a" * 32
+    au.note_started(["--update-done", token], au.CONVERTER, "1.9.0")
+    assert (old / f"startup-{token}.json").exists(), "the old version's helper waits in the old folder"
+    assert (u.state_dir / f"startup-{token}.json").exists()
+
+
+def test_a_pending_update_is_not_settled_while_its_helper_still_checks_it(tmp_path, feed):
+    """Found by the packaged 1.8.0 -> 1.9.0 test: the restarted app must not remove the previous EXE while
+    the helper may still need it to roll back."""
+    u = updater(tmp_path, feed, version="1.8.1")
+    u._update_state(pending={"from": "1.8.0", "to": "1.8.1", "at": au._iso(au.utc_now())})
+    previous = u.exe_path.with_name(u.exe_path.name + ".previous")
+    previous.write_bytes(b"old")
+    fake_helper = tmp_path / "state" / "apply" / "abc" / au.HELPER_NAME
+    fake_helper.parent.mkdir(parents=True)
+    # Any standalone EXE stands in for the helper; only its image path matters.
+    shutil.copy2(Path(os.environ["SystemRoot"]) / "System32" / "PING.EXE", fake_helper)
+    proc = subprocess.Popen([str(fake_helper), "-n", "30", "127.0.0.1"], stdout=subprocess.DEVNULL)
+    try:
+        time.sleep(0.5)
+        assert u.consume_outcome() is None and previous.exists() and u.state()["pending"]
+    finally:
+        proc.kill()
+        proc.wait()
+    assert u.consume_outcome().result == "updated" and not previous.exists()
+
+
 def test_single_instance_lock():
     product = au.Product("test-lock-" + str(os.getpid()), "T", r"t(\d+)\.(\d+)\.(\d+)", "m", "a", None, "a.exe", None, "T")
     assert au.acquire_instance_lock(product) is True

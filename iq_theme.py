@@ -1,4 +1,4 @@
-"""Visual system for the CRFS IQ Spectrogram Converter.
+"""Visual system for the IQ Spectrogram Converter.
 
 Colour tokens, type sizes, spacing, and control language are copied from
 CRFS IQ Recorder (`crfs_iq_recorder/crfs_iq_recorder/theme.py`, PySide6):

@@ -78,9 +78,9 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.8.0"
-# Sister application of "CRFS IQ Recorder" (same product family, same Sensorz icon).
-APP_NAME = "CRFS IQ Spectrogram Converter"
+__version__ = "1.9.0"
+# Converts IQ recordings from any sensor that writes these formats (same Sensorz look as the IQ Recorder).
+APP_NAME = "IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
 
 
@@ -162,7 +162,7 @@ RANGE_MARKERS_TOOLTIP = (
 )
 RECORDER_HISTORY_TOOLTIP = (
     "Where the requested start/end frequencies come from when there is no Recorder manifest "
-    "(.cellular.json) beside the recording: the CRFS IQ Recorder's recording history file. Leave blank to use "
+    "(.cellular.json) beside the recording: the IQ Recorder's recording history file. Leave blank to use "
     f"the {iq_metadata.HISTORY_ENV} environment variable or this PC's Recorder. The file is only read."
 )
 
@@ -388,7 +388,6 @@ class IQConverterGUI(_TkBase):
         self._preset_buttons = []
         self._cards = []
         self._tooltips = []
-        self._display_open = False
         self._status_kind = "idle"
         self._style = ttk.Style(self)
         self._updater = app_update.Updater(app_update.CONVERTER, __version__)
@@ -437,28 +436,6 @@ class IQConverterGUI(_TkBase):
             min_width=max(px(self, 640), req_w),
             min_height=self._min_height,
         )
-
-    def _ensure_height_for_display(self):
-        """Raise the minimum height (and grow if needed) while Display is open."""
-        try:
-            self.update_idletasks()
-            from iq_theme import available_workarea
-
-            _left, _top, _aw, ah = available_workarea(self)
-            need = min(int(self.winfo_reqheight()), max(200, ah - 24))
-            min_w, _min_h = self.minsize()
-            self.minsize(min_w, max(self._min_height, need))
-            if int(self.winfo_height()) < need:
-                self.geometry(f"{self.winfo_width()}x{need}")
-        except tk.TclError:
-            pass
-
-    def _restore_min_height(self):
-        try:
-            min_w, _min_h = self.minsize()
-            self.minsize(min_w, self._min_height)
-        except (tk.TclError, AttributeError):
-            pass
 
     # ----- engine (iq_data) -------------------------------------------------
     def _start_engine_preload(self):
@@ -559,12 +536,13 @@ class IQConverterGUI(_TkBase):
                 self._statusbar.configure(bg=p.surface)
             except tk.TclError:
                 pass
-        for toggle in (getattr(self, "_display_toggle", None), getattr(self, "_updates_toggle", None)):
-            if toggle is not None:
-                try:
-                    toggle.configure(bg=p.surface, fg=p.text)
-                except tk.TclError:
-                    pass
+        if getattr(self, "_settings_win", None) is not None:
+            try:
+                self._settings_win.configure(bg=p.bg)
+                if self._settings_win.winfo_viewable():
+                    apply_windows_titlebar(self._settings_win, dark=(current_mode() == DARK_MODE))
+            except tk.TclError:
+                pass
         for card in self._cards:
             try:
                 card.configure(bg=p.surface, highlightbackground=p.border, highlightcolor=p.border)
@@ -625,7 +603,7 @@ class IQConverterGUI(_TkBase):
             self._set_window_icon()
 
     def _apply_windows_hwnd_icon(self):
-        """Same ICO as CRFS IQ Recorder: set the Win32 window icon, not pythonw.exe."""
+        """Same ICO as the IQ Recorder: set the Win32 window icon, not pythonw.exe."""
         if sys.platform != "win32" or not ICON_ICO_PATH.is_file():
             return
         try:
@@ -855,6 +833,14 @@ class IQConverterGUI(_TkBase):
 
         self.theme_btn = ThemeToggle(self._header_right, command=self._toggle_theme)
         self.theme_btn.pack(side="right")
+        self.settings_btn = ttk.Button(
+            self._header_right, text="⚙  Settings", style="Secondary.TButton", command=self._open_settings
+        )
+        self.settings_btn.pack(side="right", padx=(0, s(self, 10)))
+        # Shown only while a downloaded update waits.
+        self.update_restart_btn = ttk.Button(
+            self._header_right, text="Restart and update", style="Secondary.TButton", command=self._update_restart
+        )
         self._version_label = tk.Label(
             self._header_right,
             text=f"v{__version__}",
@@ -896,11 +882,12 @@ class IQConverterGUI(_TkBase):
         )
         ttk.Label(
             files,
-            text=f"Pick an IQ recording ({iq_formats.FORMATS_TEXT}), where the PNG goes, and the RBW.",
+            text=f"Drop or browse an IQ recording ({iq_formats.FORMATS_TEXT}) or a folder of recordings; "
+            "choose where the PNGs go and the RBW.",
             style="Muted.TLabel",
         ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, s(self, 8)))
 
-        ttk.Label(files, text="IQ file", style="Field.TLabel").grid(
+        ttk.Label(files, text="IQ recording or folder", style="Field.TLabel").grid(
             row=2, column=0, sticky="w", pady=(0, s(self, 4))
         )
         self.input_entry = ttk.Entry(files, textvariable=self.input_var, style="App.TEntry")
@@ -943,28 +930,10 @@ class IQConverterGUI(_TkBase):
             btn.pack(side="left", padx=3)
             self._preset_buttons.append(btn)
 
-        display_card = self._make_card(body)
-        display_card.pack(fill="x", pady=(0, s(self, 8)))
-        d_inner = ttk.Frame(display_card, style="Surface.TFrame", padding=(s(self, 16), s(self, 10)))
-        d_inner.pack(fill="x")
-
-        d_head = ttk.Frame(d_inner, style="Surface.TFrame")
-        d_head.pack(fill="x")
-        self._display_toggle = tk.Label(
-            d_head,
-            text="▸  Display",
-            bg=p.surface,
-            fg=p.text,
-            font=(FONT_UI, PT_BODY + 1, "bold"),
-            cursor="hand2",
-        )
-        self._display_toggle.pack(side="left")
-        self._display_toggle.bind("<Button-1>", lambda e: self._toggle_display())
-        ttk.Label(d_head, text="Colormap, dB scale, range markers, open when done", style="Muted.TLabel").pack(
-            side="left", padx=(s(self, 10), 0)
-        )
-
-        self._display_body = ttk.Frame(d_inner, style="Surface.TFrame")
+        # Display and Updates live in the Settings window (header button); built once, shown on demand.
+        self._build_settings_window()
+        self._display_body = ttk.Frame(self._settings_display, style="Surface.TFrame")
+        self._display_body.pack(fill="x")
 
         display_row = ttk.Frame(self._display_body, style="Surface.TFrame")
         display_row.pack(fill="x", pady=(10, 0))
@@ -1045,7 +1014,7 @@ class IQConverterGUI(_TkBase):
         )
         self.browse_history_btn.pack(side="left")
 
-        self._build_updates_card(body)
+        self._build_updates_card(self._settings_updates)
 
         actions = ttk.Frame(body, style="App.TFrame")
         actions.pack(fill="x", pady=(s(self, 4), s(self, 8)))
@@ -1061,14 +1030,6 @@ class IQConverterGUI(_TkBase):
             state="disabled",
         )
         self.cancel_button.pack(side="left", padx=(s(self, 10), 0))
-
-        self.folder_button = ttk.Button(
-            actions,
-            text="Convert folder",
-            style="Secondary.TButton",
-            command=self.start_folder_conversion,
-        )
-        self.folder_button.pack(side="left", padx=(s(self, 10), 0))
 
         self.open_folder_btn = ttk.Button(
             actions,
@@ -1158,7 +1119,6 @@ class IQConverterGUI(_TkBase):
 
         self._busy_widgets = [
             self.convert_button,
-            self.folder_button,
             self.browse_input_btn,
             self.browse_output_btn,
             self.open_check,
@@ -1193,15 +1153,16 @@ class IQConverterGUI(_TkBase):
         self._set_widget_tooltip(self.range_markers_check, RANGE_MARKERS_TOOLTIP)
         for widget in (history_label, self.history_entry, self.browse_history_btn):
             self._set_widget_tooltip(widget, RECORDER_HISTORY_TOOLTIP)
-        self._set_widget_tooltip(self._display_toggle, "Colormap, dB scale, range markers, and open-when-done.")
+        self._set_widget_tooltip(self.settings_btn, "Display options (colormap, dB scale, range markers) and updates.")
+        self._set_widget_tooltip(self.browse_input_btn, "Choose one recording, or a folder to convert every recording in it.")
         self._set_widget_tooltip(self.theme_btn, theme_toggle_tooltip())
 
         ready = (
-            f"Ready. Choose an IQ recording ({iq_formats.FORMATS_TEXT}; a WAVE is stereo, I left and Q right). "
-            "Enter converts when a file is selected."
+            f"Ready. Choose an IQ recording ({iq_formats.FORMATS_TEXT}; a WAVE is stereo, I left and Q right) "
+            "or a folder of recordings. Enter converts."
         )
         if _HAS_DND:
-            ready += " You can also drop a file or folder onto this window."
+            ready += " You can also drop a recording or a folder onto this window."
         self._append_log(ready)
         self._apply_db_entry_state()
         self._sync_preset_highlight()
@@ -1236,31 +1197,73 @@ class IQConverterGUI(_TkBase):
     def _ask(self, title, message):
         return ask_yes_no(self, title, message)
 
-    # ----- updates ----------------------------------------------------------
-    def _build_updates_card(self, body):
+    # ----- settings window ----------------------------------------------------
+    def _build_settings_window(self):
+        """Display and Updates, in a window opened from the header's Settings button."""
         p = current_palette()
         s = px
-        card = self._make_card(body)
-        card.pack(fill="x", pady=(0, s(self, 8)))
-        inner = ttk.Frame(card, style="Surface.TFrame", padding=(s(self, 16), s(self, 10)))
-        inner.pack(fill="x")
-        head = ttk.Frame(inner, style="Surface.TFrame")
-        head.pack(fill="x")
-        self._updates_toggle = tk.Label(
-            head, text="▸  Updates", bg=p.surface, fg=p.text, font=(FONT_UI, PT_BODY + 1, "bold"), cursor="hand2"
-        )
-        self._updates_toggle.pack(side="left")
-        self._updates_toggle.bind("<Button-1>", lambda e: self._toggle_updates())
+        win = tk.Toplevel(self)
+        win.withdraw()
+        win.title(f"Settings · {APP_NAME}")
+        win.configure(bg=p.bg)
+        win.transient(self)
+        win.resizable(True, False)
+        win.protocol("WM_DELETE_WINDOW", self._close_settings)
+        win.bind("<Escape>", lambda e: self._close_settings())
+        self._settings_win = win
+        outer = ttk.Frame(win, style="App.TFrame", padding=(s(self, 16), s(self, 14)))
+        outer.pack(fill="both", expand=True)
+        sections = []
+        for title, hint in (
+            ("Display", "Colormap, dB scale, frequency range markers, and what happens after a conversion."),
+            ("Updates", "New versions of the IQ Spectrogram Converter from its GitHub releases."),
+        ):
+            card = self._make_card(outer)
+            card.pack(fill="x", pady=(0, s(self, 10)))
+            inner = ttk.Frame(card, style="Surface.TFrame", padding=(s(self, 16), s(self, 12)))
+            inner.pack(fill="x")
+            ttk.Label(inner, text=title, style="SectionTitle.TLabel").pack(anchor="w")
+            ttk.Label(inner, text=hint, style="Muted.TLabel").pack(anchor="w")
+            sections.append(inner)
+        self._settings_display, self._settings_updates = sections
+        buttons = ttk.Frame(outer, style="App.TFrame")
+        buttons.pack(fill="x")
+        ttk.Button(buttons, text="Close", style="Secondary.TButton", command=self._close_settings).pack(side="right")
+
+    def _open_settings(self):
+        win = self._settings_win
+        try:
+            win.update_idletasks()
+            w = max(win.winfo_reqwidth(), px(self, 640))
+            h = win.winfo_reqheight()
+            x = self.winfo_rootx() + max(0, (self.winfo_width() - w) // 2)
+            y = self.winfo_rooty() + px(self, 40)
+            win.geometry(f"{w}x{h}+{x}+{y}")
+            win.deiconify()
+            apply_windows_titlebar(win, dark=(current_mode() == DARK_MODE))
+            win.lift()
+            win.focus_set()
+        except tk.TclError:
+            pass
+
+    def _close_settings(self):
+        self._on_range_options_changed()
+        self._save_settings()
+        try:
+            self._settings_win.withdraw()
+        except tk.TclError:
+            pass
+
+    # ----- updates ----------------------------------------------------------
+    def _build_updates_card(self, body):
+        s = px
         self.update_summary_var = tk.StringVar(value=f"Installed {__version__}")
-        ttk.Label(head, textvariable=self.update_summary_var, style="Muted.TLabel").pack(side="left", padx=(s(self, 10), 0))
-        self.update_restart_btn = ttk.Button(
-            head, text="Restart and update", style="Secondary.TButton", command=self._update_restart
-        )
-        self._updates_body = ttk.Frame(inner, style="Surface.TFrame")
+        self._updates_body = body
         ttk.Label(
-            self._updates_body, text=f"Installed version: {__version__} ({self._updater.describe_install()})",
+            body, text=f"Installed version: {__version__} ({self._updater.describe_install()})",
             style="Field.TLabel",
         ).pack(anchor="w", pady=(s(self, 8), 0))
+        ttk.Label(body, textvariable=self.update_summary_var, style="Muted.TLabel").pack(anchor="w")
         row = ttk.Frame(self._updates_body, style="Surface.TFrame")
         row.pack(fill="x", pady=(s(self, 6), 0))
         self.auto_update_var = tk.BooleanVar(value=self._updater.auto)
@@ -1289,19 +1292,6 @@ class IQConverterGUI(_TkBase):
             self.update_status_var.set("Updates are installed for the packaged app only.")
         self._sync_update_ui()
 
-    def _toggle_updates(self):
-        self._updates_open = not getattr(self, "_updates_open", False)
-        if self._updates_open:
-            self._updates_body.pack(fill="x")
-            self._updates_toggle.configure(text="▾  Updates")
-            if getattr(self, "_min_height", None):
-                self._ensure_height_for_display()
-        else:
-            self._updates_body.pack_forget()
-            self._updates_toggle.configure(text="▸  Updates")
-            if getattr(self, "_min_height", None) and not self._display_open:
-                self._restore_min_height()
-
     def _sync_update_ui(self):
         staged = self._update_staged
         ready = staged is not None and not self._converting and not self._update_checking and not self._update_applying
@@ -1309,7 +1299,7 @@ class IQConverterGUI(_TkBase):
             if staged is not None:
                 self.update_summary_var.set(f"Installed {__version__} · version {staged.version} ready")
                 if not self.update_restart_btn.winfo_ismapped():
-                    self.update_restart_btn.pack(side="right")
+                    self.update_restart_btn.pack(side="right", padx=(0, px(self, 10)), after=self.settings_btn)
                 self.update_restart_btn.configure(state="normal" if ready else "disabled")
             else:
                 self.update_summary_var.set(f"Installed {__version__}" + (" · checking…" if self._update_checking else ""))
@@ -1325,7 +1315,8 @@ class IQConverterGUI(_TkBase):
         except tk.TclError:
             pass
 
-    def _start_updates(self):
+    def _show_update_outcome(self):
+        """The helper's result, once (after a restart it arrives a few seconds after the window opens)."""
         outcome = self._updater.consume_outcome() if self._updater.supported else None
         if outcome is not None:
             text, error = app_update.outcome_text(outcome, app_update.CONVERTER.display)
@@ -1333,6 +1324,9 @@ class IQConverterGUI(_TkBase):
             self._append_log(text)
             self._set_status(text, "bad" if error else "ok")
             self._update_staged = self._updater.staged()
+
+    def _start_updates(self):
+        self._show_update_outcome()
         app_update.note_started(sys.argv[1:], app_update.CONVERTER, __version__)
         if self._updater.supported:
             delay = app_update.FIRST_CHECK_DELAY_S
@@ -1347,6 +1341,8 @@ class IQConverterGUI(_TkBase):
         """Every 15 s: refresh, run the daily check when due, and run a test action when one is set."""
         if self._closing:
             return
+        if self._updater.state().get("pending"):
+            self._show_update_outcome()
         if self._updater.auto and self._updater.due() and not self._update_checking:
             self._update_check(manual=False)
         self._sync_update_ui()
@@ -1450,19 +1446,6 @@ class IQConverterGUI(_TkBase):
             return
         self._append_log("Installing the update; the app restarts.")
         self._on_close()
-
-    def _toggle_display(self):
-        self._display_open = not self._display_open
-        if self._display_open:
-            self._display_body.pack(fill="x")
-            self._display_toggle.configure(text="▾  Display")
-            if getattr(self, "_min_height", None):
-                self._ensure_height_for_display()
-        else:
-            self._display_body.pack_forget()
-            self._display_toggle.configure(text="▸  Display")
-            if getattr(self, "_min_height", None):
-                self._restore_min_height()
 
     def _sync_preset_highlight(self):
         current = self.rbw_var.get().strip()
@@ -1598,7 +1581,7 @@ class IQConverterGUI(_TkBase):
         guess = Path(current) if current else iq_metadata.resolve_history_path()
         initial = guess.parent if guess is not None and guess.parent.is_dir() else Path.home()
         selected = filedialog.askopenfilename(
-            title="Choose the CRFS IQ Recorder history file",
+            title="Choose the IQ Recorder history file",
             initialdir=str(initial),
             filetypes=[("Recorder history", "*.json"), ("All files", "*.*")],
         )
@@ -1613,8 +1596,9 @@ class IQConverterGUI(_TkBase):
         widget = event.widget
         if isinstance(widget, (tk.Text, ttk.Combobox)):
             return None
-        path = Path(self.input_var.get().strip())
-        if path.is_file() and iq_formats.is_iq_file(path):
+        raw = self.input_var.get().strip()
+        path = Path(raw) if raw else None
+        if path is not None and (path.is_dir() or (path.is_file() and iq_formats.iq_file_for(path))):
             self.start_conversion()
             return "break"
         return None
@@ -1692,13 +1676,19 @@ class IQConverterGUI(_TkBase):
         token = self._inspect_token
         raw = self.input_var.get().strip()
         path = Path(raw) if raw else None
+        if path is not None and path.is_dir():
+            self._inspect_folder(path)
+            return
         if path is None or not path.is_file():
             self.file_info_var.set(
-                f"Drop or browse an IQ recording ({iq_formats.FORMATS_TEXT}) to see sample rate, duration, and size."
+                f"Drop or browse an IQ recording ({iq_formats.FORMATS_TEXT}) or a folder of recordings "
+                "to see sample rate, duration and size."
             )
             self.file_info_label.configure(style="Hint.TLabel")
             self.time_var.set("")
+            self._sync_convert_label(None)
             return
+        self._sync_convert_label(1)
         try:
             rbw = float(self.rbw_var.get())
             if rbw <= 0:
@@ -1783,17 +1773,70 @@ class IQConverterGUI(_TkBase):
         est = result.get("estimate")
         self.time_var.set(f"Est. ~{format_duration(est)}" if est else "")
 
+    def _inspect_folder(self, folder):
+        """Folder input: how many recordings it holds and their total size (names and sizes only)."""
+        found = iq_formats.list_iq_files(folder)
+        self._sync_convert_label(len(found))
+        if not found:
+            self.file_info_var.set(f"No IQ recordings ({iq_formats.SUFFIXES_TEXT}) in this folder.")
+            self.file_info_label.configure(style="Warn.TLabel")
+            self.time_var.set("")
+            return
+        counts = {}
+        total = 0
+        for item in found:
+            fmt = iq_formats.format_of(item) or "?"
+            counts[fmt] = counts.get(fmt, 0) + 1
+            try:
+                total += item.stat().st_size
+            except OSError:
+                pass
+        kinds = ", ".join(f"{n} {fmt}" for fmt, n in sorted(counts.items()))
+        noun = "recording" if len(found) == 1 else "recordings"
+        self.file_info_var.set(
+            f"Folder  ·  {len(found)} IQ {noun} ({kinds})  ·  {format_size(total)}\n"
+            "Convert makes one PNG per recording in the output folder."
+        )
+        self.file_info_label.configure(style="Info.TLabel")
+        self.time_var.set("")
+
+    def _sync_convert_label(self, count):
+        try:
+            text = f"Convert {count} recordings" if count and count > 1 else "Convert"
+            self.convert_button.configure(text=text)
+        except (tk.TclError, AttributeError):
+            pass
+
     def choose_input(self):
+        """Browse: one recording, or a folder whose recordings are all converted."""
+        menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Choose a recording…", command=self._choose_input_file)
+        menu.add_command(label="Choose a folder (convert all its recordings)…", command=self._choose_input_folder)
+        button = self.browse_input_btn
+        try:
+            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
+        finally:
+            menu.grab_release()
+
+    def _input_start_dir(self):
         initial = self._last_input_dir
         if not Path(initial).is_dir():
             initial = str(DEFAULT_INPUT_DIR if DEFAULT_INPUT_DIR.is_dir() else APP_DIR)
+        return str(initial)
+
+    def _choose_input_file(self):
         selected = filedialog.askopenfilename(
             title="Choose an IQ recording",
-            initialdir=str(initial),
+            initialdir=self._input_start_dir(),
             filetypes=iq_formats.FILE_DIALOG_TYPES,
         )
         if selected:
             self._set_input_file(iq_formats.iq_file_for(selected) or Path(selected))
+
+    def _choose_input_folder(self):
+        selected = filedialog.askdirectory(title="Choose a folder of IQ recordings", initialdir=self._input_start_dir())
+        if selected:
+            self._set_input_file(Path(selected))
 
     def choose_output(self):
         initial = self.output_var.get().strip() or str(DEFAULT_OUTPUT)
@@ -1804,9 +1847,12 @@ class IQConverterGUI(_TkBase):
             self._save_settings()
 
     def _set_input_file(self, path):
+        """A recording or a folder of recordings."""
         path = Path(path)
         self.input_var.set(str(path))
-        if path.parent.is_dir():
+        if path.is_dir():
+            self._last_input_dir = str(path)
+        elif path.parent.is_dir():
             self._last_input_dir = str(path.parent)
         if self._engine_ready and not self._converting:
             self._set_status(STATUS_READY, "idle")
@@ -1838,18 +1884,9 @@ class IQConverterGUI(_TkBase):
             ):
                 self._start_jobs(wavs)
             return
-        if len(dirs) == 1:
-            folder = dirs[0]
-            found = iq_formats.list_iq_files(folder)
-            if not found:
-                self._info("No IQ files", f"No {iq_formats.SUFFIXES_TEXT} files in:\n{folder}")
-                return
-            if self._ask(
-                "Convert folder",
-                f"Convert {len(found)} IQ file(s) in:\n{folder}?",
-            ):
-                self._last_input_dir = str(folder)
-                self._start_jobs(found)
+        if len(dirs) == 1 and not wavs:
+            # The folder becomes the input; Convert then converts every recording in it.
+            self._set_input_file(dirs[0])
             return
         if paths:
             self._info(
@@ -1905,9 +1942,19 @@ class IQConverterGUI(_TkBase):
     def start_conversion(self):
         if self._converting or self._closing:
             return
-        input_path = Path(self.input_var.get().strip())
-        if not input_path.is_file():
-            self._error("Invalid file", "Please choose an existing IQ recording.")
+        raw = self.input_var.get().strip()
+        input_path = Path(raw) if raw else None
+        if input_path is not None and input_path.is_dir():
+            found = iq_formats.list_iq_files(input_path)
+            if not found:
+                self._info("No IQ files", f"No {iq_formats.SUFFIXES_TEXT} files in:\n{input_path}")
+                return
+            self._last_input_dir = str(input_path)
+            self._save_settings()
+            self._start_jobs(found)
+            return
+        if input_path is None or not input_path.is_file():
+            self._error("Invalid input", "Choose an existing IQ recording or a folder of recordings.")
             return
         target = iq_formats.iq_file_for(input_path)
         if target is None:
@@ -1927,24 +1974,6 @@ class IQConverterGUI(_TkBase):
             self._error("Invalid file", f"{input_path.name} has no samples.")
             return
         self._start_jobs([input_path])
-
-    def start_folder_conversion(self):
-        if self._converting or self._closing:
-            return
-        initial = self._last_input_dir
-        if not Path(initial).is_dir():
-            initial = str(DEFAULT_INPUT_DIR if DEFAULT_INPUT_DIR.is_dir() else APP_DIR)
-        selected = filedialog.askdirectory(title="Choose a folder of IQ recordings", initialdir=initial)
-        if not selected:
-            return
-        folder = Path(selected)
-        wavs = iq_formats.list_iq_files(folder)
-        if not wavs:
-            self._info("No IQ files", f"No {iq_formats.SUFFIXES_TEXT} files in:\n{folder}")
-            return
-        self._last_input_dir = str(folder)
-        self._save_settings()
-        self._start_jobs(wavs)
 
     @staticmethod
     def _folder_writable(folder):
@@ -2348,7 +2377,7 @@ def run_headless(argv):
     parser.add_argument(
         "--recorder-history",
         default=None,
-        help=f"CRFS IQ Recorder history file (default: ${iq_metadata.HISTORY_ENV} or this PC's Recorder)",
+        help=f"IQ Recorder history file (default: ${iq_metadata.HISTORY_ENV} or this PC's Recorder)",
     )
     parser.add_argument("--no-range-markers", action="store_true", help="Do not mark requested / sensor-reported ranges")
     args = parser.parse_args(argv)

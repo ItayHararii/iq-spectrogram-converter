@@ -11,7 +11,7 @@ from pathlib import Path
 
 if getattr(sys, "frozen", False):
     os.environ.setdefault("MPLBACKEND", "Agg")
-    root = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "CRFS IQ Spectrogram Converter"
+    root = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "IQ Spectrogram Converter"
     mpl = root / "cache" / "matplotlib"
     try:
         mpl.mkdir(parents=True, exist_ok=True)

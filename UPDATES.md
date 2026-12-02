@@ -11,7 +11,7 @@ The repository is public, so customers download without a GitHub account or toke
 
 ## For customers
 
-**Settings → Updates** (Recorder) or the **Updates** panel (Converter) shows the installed version, an **Automatic updates** switch (off until the customer turns it on; the choice is remembered), **Check for updates**, and **Restart and update** when a new version has been downloaded.
+**Settings → Updates** (Recorder: Settings dialog; Converter: the ⚙ Settings button top right) shows the installed version, an **Automatic updates** switch (off until the customer turns it on; the choice is remembered), **Check for updates**, and **Restart and update** when a new version has been downloaded.
 
 With automatic updates on, the app checks about 45 seconds after it starts and then once a day while it runs, downloads a new version in the background, and installs it when the app is closed. **Restart and update** installs it at once. Nothing is installed while work is in progress: a recording, an Excel Collection (running, paused or waiting for its next scheduled pass), a download, a spectrogram, a merge, an Excel update or a sensor clock change in the Recorder; a conversion in the Converter. The button stays greyed out and says what it waits for. A schedule is never cut short and the app never starts a recording because it was updated; after a restart the existing missed-pass handling applies as before.
 
@@ -30,9 +30,9 @@ Versions before **Recorder 1.20.0** and **Converter 1.8.0** have no updater. Ins
 - **Portable EXE:** download the EXE from the [releases page](https://github.com/ItayHararii/iq-spectrogram-converter/releases), close the app, and replace the old EXE with it (same name, same folder).
 - **Recorder installed with Setup:** download `CRFS_IQ_Recorder_Setup.exe` from the release and run it; choose the same option as last time (for all users or only for me). It upgrades in place.
 
-Then open the app, go to **Settings → Updates** (Converter: **Updates**) and turn on **Automatic updates**.
+Then open the app, go to **Settings → Updates** and turn on **Automatic updates**.
 
-Details of each update are written to `%LOCALAPPDATA%\CRFS IQ Recorder\updates\update.log` (Converter: `%LOCALAPPDATA%\CRFS IQ Spectrogram Converter\updates\update.log`).
+Details of each update are written to `%LOCALAPPDATA%\CRFS IQ Recorder\updates\update.log` (Converter: `%LOCALAPPDATA%\IQ Spectrogram Converter\updates\update.log`; 1.8.0 used `CRFS IQ Spectrogram Converter`, and 1.9.0 picks up its settings and any update it started from there).
 
 ## How a release is chosen and checked
 
