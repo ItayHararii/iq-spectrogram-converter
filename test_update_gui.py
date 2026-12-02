@@ -96,7 +96,7 @@ def test_a_folder_is_an_input_and_converts_every_recording(app, tmp_path):
     assert "2 IQ recordings (1 NCP, 1 WAVE)" in info and "one PNG per recording" in info
     assert app.convert_button.cget("text") == "Convert 2 recordings"
     started = []
-    app._start_jobs = lambda paths: started.append([Path(p).name for p in paths])
+    app._start_jobs = lambda paths, **kw: started.append([Path(p).name for p in paths])
     app.start_conversion()
     assert started == [["a.wav", "b.ncp"]]
 
@@ -114,6 +114,107 @@ def test_a_folder_is_an_input_and_converts_every_recording(app, tmp_path):
     del app._start_jobs
 
 
+def test_raw_settings_give_raw_params_and_persist(app):
+    import iq_formats
+
+    app.raw_rate_var.set("")
+    app.raw_type_var.set("By extension")
+    app.raw_centre_var.set("")
+    assert app._raw_params() is None
+    app.raw_rate_var.set("2.4")
+    app.raw_rate_unit_var.set("MHz")
+    app.raw_type_var.set("ci16_le")
+    app.raw_centre_var.set("915")
+    raw = app._raw_params()
+    assert isinstance(raw, iq_formats.RawParams)
+    assert raw.sample_rate == 2.4e6 and raw.sample_type == "ci16_le" and raw.centre_hz == 915e6
+    app.raw_rate_unit_var.set("Hz")
+    app.raw_rate_var.set("1000000")
+    assert app._raw_params().sample_rate == 1e6
+    app._save_settings()
+    app.raw_rate_var.set("")
+    app.raw_type_var.set("By extension")
+    app._load_settings()
+    assert app.raw_rate_var.get() == "1000000" and app.raw_type_var.get() == "ci16_le"
+    assert app.raw_rate_unit_var.get() == "Hz" and app.raw_centre_var.get() == "915"
+    for var in (app.raw_rate_var, app.raw_centre_var):
+        var.set("")
+    app.raw_type_var.set("By extension")
+    app._save_settings()
+
+
+def test_raw_file_without_rate_says_where_to_set_it(app, tmp_path, monkeypatch):
+    raw_file = tmp_path / "capture.cfile"
+    raw_file.write_bytes(b"\0" * 64)
+    errors = []
+    monkeypatch.setattr(app, "_error", lambda title, msg: errors.append(msg))
+    app.input_var.set(str(raw_file))
+    app.start_conversion()
+    assert errors and "Set the raw sample rate in Settings" in errors[0]
+
+
+def test_folder_options_recurse_mirror_and_skip(app, tmp_path, monkeypatch):
+    import iq_gui
+
+    folder = tmp_path / "in"
+    (folder / "sub").mkdir(parents=True)
+    (folder / "a.wav").write_bytes(b"x" * 100)
+    (folder / "sub" / "b.wav").write_bytes(b"x" * 100)
+    out = tmp_path / "out"
+    (out / "sub").mkdir(parents=True)
+    done = out / "sub" / "b.png"
+    done.write_bytes(b"png")
+    os.utime(done, (time.time() + 60, time.time() + 60))
+    app.output_var.set(str(out))
+    app.recursive_var.set(False)
+    assert [p.name for p in app._folder_files(folder)] == ["a.wav"]
+    app.recursive_var.set(True)
+    app.skip_existing_var.set(True)
+    app._set_input_file(folder)
+    _pump(app)
+    assert "with subfolders" in app.file_info_var.get() and "skipped" in app.file_info_var.get()
+    captured = {}
+
+    class NoThread:
+        def __init__(self, target, args, daemon):
+            captured["jobs"] = args[0]
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(iq_gui.threading, "Thread", NoThread)
+    monkeypatch.setattr(app, "_schedule_timer", lambda: None)
+    app.start_conversion()
+    jobs = captured["jobs"]
+    assert [(p.name, Path(d), n) for p, d, n in jobs] == [("a.wav", out, "a.png")]
+    assert app._job_skipped == 1
+    app._converting = False
+    app._set_busy(False)
+    app.recursive_var.set(False)
+    app.skip_existing_var.set(False)
+    app._save_settings()
+
+
+def test_one_browse_picks_a_file_or_the_folder(app, tmp_path, monkeypatch):
+    import iq_gui
+
+    folder = tmp_path / "picked"
+    folder.mkdir()
+    recording = folder / "a.wav"
+    recording.write_bytes(b"RIFF")
+    monkeypatch.setattr(iq_gui.sys, "platform", "win32")
+    for returned, expected in (
+        (recording, recording),
+        (folder / iq_gui.FOLDER_PLACEHOLDER, folder),
+    ):
+        monkeypatch.setattr(iq_gui, "_browse_file_or_folder", lambda *a, r=returned: str(r))
+        app.choose_input()
+        assert Path(app.input_var.get()) == expected
+    monkeypatch.setattr(iq_gui, "_browse_file_or_folder", lambda *a: "")
+    app.choose_input()
+    assert Path(app.input_var.get()) == folder, "cancel keeps the previous input"
+
+
 def test_display_and_updates_are_in_the_settings_window(app):
     assert str(app.cmap_combo.winfo_toplevel()) == str(app._settings_win)
     assert str(app.auto_update_check.winfo_toplevel()) == str(app._settings_win)
@@ -127,6 +228,88 @@ def test_display_and_updates_are_in_the_settings_window(app):
     app._close_settings()
     assert win.state() == "withdrawn"
     del win.deiconify
+
+
+def test_header_order_settings_far_right_theme_beside_it(app):
+    slaves = app._header_right.pack_slaves()
+    assert slaves[0] is app.settings_btn and slaves[1] is app.theme_btn, "right to left: Settings, Light/Dark"
+    assert slaves[2] is app._version_label, "version is secondary, left of the controls"
+    assert int(app.settings_btn.cget("height")) == int(app.theme_btn.cget("height"))
+
+
+def test_rbw_presets_are_one_segmented_control_in_sync_with_the_entry(app):
+    seg = app.rbw_segments
+    assert [label for label, _ in seg._segments] == ["5 kHz", "15 kHz", "30 kHz", "50 kHz"]
+    app.rbw_var.set("30000")
+    assert seg.selected_index() == 2
+    app.rbw_var.set("31000")
+    assert seg.selected_index() == -1, "a custom value highlights no preset"
+    seg._select(3)
+    assert app.rbw_var.get() == "50000" and seg.selected_index() == 3
+    seg._step(-1)
+    assert app.rbw_var.get() == "30000"
+    seg._select(0)
+    assert app.rbw_var.get() == "5000"
+    seg.configure(state="disabled")
+    seg._select(1)
+    assert app.rbw_var.get() == "5000", "disabled control ignores input"
+    seg.configure(state="normal")
+    app.rbw_var.set("15000")
+
+
+def test_drop_zone_shows_prompt_then_short_summary_and_full_path_tooltip(app, tmp_path):
+    zone = app.drop_zone
+    app.input_var.set("")
+    _pump(app, 0.1)
+    assert zone._path == "" and zone.TITLE == "Drop IQ files or a folder here"
+    assert zone.browse_button.cget("text") == "Browse"
+    deep = tmp_path / ("nested_" * 12) / "recording.wav"
+    deep.parent.mkdir(parents=True)
+    deep.write_bytes(b"x")
+    app.input_var.set(str(deep))
+    _pump(app, 0.2)
+    assert zone._path == str(deep) and str(deep) in zone._tip.text
+    zone._zone_w = int(500 * zone._scale)
+    zone._redraw_now()
+    shown = zone.itemcget(zone._title_item, "text")
+    assert "\u2026" in shown and shown.endswith("recording.wav") and len(shown) < len(str(deep))
+    app.input_var.set(str(tmp_path / "missing.wav"))
+    _pump(app, 0.1)
+    assert zone._info_kind == "warn" and zone._info == "Not found."
+    zone._dnd_enter()
+    assert zone._visual_state() == "drag"
+    zone._dnd_leave()
+    app.input_var.set("")
+
+
+def test_theme_switch_slides_only_on_a_user_toggle_and_keeps_state(app, monkeypatch):
+    import iq_theme
+
+    monkeypatch.setenv("SENSORZ_REDUCE_MOTION", "0")
+    btn = app.theme_btn
+    start = iq_theme.current_mode()
+    app.rbw_var.set("15000")
+    app.input_var.set("")
+    app.apply_theme(start)
+    assert not btn.animating(), "applying a theme (startup, restore) snaps"
+    # a mapped window is needed to animate; the test window is hidden, so check the snap path and the target
+    app._toggle_theme()
+    assert iq_theme.current_mode() != start and btn.mode() == iq_theme.current_mode()
+    assert app.rbw_var.get() == "15000", "switching themes keeps the form state"
+    _pump(app, 0.4)
+    assert btn._t == (1.0 if btn.mode() == "dark" else 0.0)
+    app._toggle_theme()
+    _pump(app, 0.4)
+    assert iq_theme.current_mode() == start and not btn.animating()
+
+
+def test_theme_switch_reduced_motion_snaps(monkeypatch):
+    import iq_theme
+
+    monkeypatch.setenv("SENSORZ_REDUCE_MOTION", "1")
+    assert iq_theme.reduced_motion() is True
+    monkeypatch.setenv("SENSORZ_REDUCE_MOTION", "0")
+    assert iq_theme.reduced_motion() is False
 
 
 def test_updates_wait_for_conversions_and_install_on_close(app):

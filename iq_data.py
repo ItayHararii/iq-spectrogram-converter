@@ -296,7 +296,7 @@ def _update_eta_calibration(raw_predicted_s, actual_s):
 _PART_SUFFIX = re.compile(r"^(?P<stem>.+)_(?P<part>0\d{3})$")
 
 
-def part_time_offset(path):
+def part_time_offset(path, raw=None):
     """Where a split part starts within its recording.
 
     The sensor splits long recordings into ``<stem>_0001.wav``, ``_0002.wav``,
@@ -318,7 +318,7 @@ def part_time_offset(path):
         if not sibling.is_file():
             return part, None
         try:
-            info = iq_formats.iq_info(sibling)
+            info = iq_formats.iq_info(sibling, raw)
         except Exception:
             return part, None
         if not info["samplerate"]:
@@ -327,9 +327,57 @@ def part_time_offset(path):
     return part, offset
 
 
-def _raw_estimate_seconds(path, rbw):
+def plan_batch(files, output_dir, root=None):
+    """(recording, output folder, PNG name) for each file of a batch.
+
+    With `root` (the folder that was chosen), recordings in subfolders get the same
+    subfolders under `output_dir`. Equal names in one output folder become
+    ``name.png``, ``name (2).png``, ... so nothing is overwritten silently.
+    """
+    out = []
+    seen = {}
+    for path in files:
+        path = Path(path)
+        target = Path(output_dir)
+        if root is not None:
+            try:
+                target = target / path.parent.relative_to(root)
+            except ValueError:
+                pass
+        stem = path.stem
+        key = (str(target).casefold(), stem.casefold())
+        seen[key] = seen.get(key, 0) + 1
+        name = f"{stem}.png" if seen[key] == 1 else f"{stem} ({seen[key]}).png"
+        out.append((path, target, name))
+    return out
+
+
+def _source_files(path):
+    """The recording and the files it is read with (.xhdr, .sigmf-data)."""
+    path = Path(path)
+    files = [path]
+    suffix = path.suffix.lower()
+    if suffix == ".xdat":
+        files.append(path.with_suffix(".xhdr"))
+    elif suffix == ".sigmf-meta":
+        files.append(path.with_suffix(".sigmf-data"))
+    return [f for f in files if f.exists()]
+
+
+def already_converted(path, png):
+    """True when `png` exists and is newer than the recording (and its sidecar files)."""
+    try:
+        png = Path(png)
+        if not png.is_file():
+            return False
+        return png.stat().st_mtime >= max(f.stat().st_mtime for f in _source_files(path))
+    except (OSError, ValueError):
+        return False
+
+
+def _raw_estimate_seconds(path, rbw, raw=None):
     """Wall-clock model for chunked STFT + bounded imshow save (no calibration)."""
-    info = iq_formats.iq_info(path)
+    info = iq_formats.iq_info(path, raw)
     fs = float(info["samplerate"])
     n_samples = int(info["frames"])
     file_mb = os.path.getsize(path) / (1024 * 1024)
@@ -347,15 +395,15 @@ def _raw_estimate_seconds(path, rbw):
     return float(read_sec + stft_sec + smooth_sec + render_sec)
 
 
-def estimate_conversion_seconds(path, rbw):
+def estimate_conversion_seconds(path, rbw, raw=None):
     """Wall-clock estimate from file size / RBW, scaled by recent conversions."""
-    return max(2.0, _raw_estimate_seconds(path, rbw) * _load_eta_scale())
+    return max(2.0, _raw_estimate_seconds(path, rbw, raw) * _load_eta_scale())
 
 
-def iq_file_info(path):
+def iq_file_info(path, raw=None):
     """Header-only facts of a recording in any supported format (no sample payload):
-    format, layout, samplerate, frames, channels, duration, size and notes."""
-    return iq_formats.iq_info(path)
+    format, layout, samplerate, frames, channels, duration, size and notes. `raw`: iq_formats.RawParams."""
+    return iq_formats.iq_info(path, raw)
 
 
 wav_info = iq_file_info
@@ -574,7 +622,7 @@ def _frequency_plan(fs, meta, lookup, markers=True):
            "= sample rate, not a measured bandwidth"]
     if absolute:
         xlabel = f"Frequency ({unit})"
-        log.append(f"  Centre         : {f(centre)} {unit} (file metadata)")
+        log.append(f"  Centre         : {f(centre)} {unit} ({meta.origin})")
     else:
         why = "centre-frequency metadata not used" if meta.problem else "no centre-frequency metadata"
         xlabel = f"Offset from centre ({unit}) · absolute frequency unknown ({why})"
@@ -649,7 +697,7 @@ def _frequency_plan(fs, meta, lookup, markers=True):
         else:
             legend.append((None, "Sensor-reported bandwidth: unknown (no frequency metadata in the file)"))
         if absolute:
-            legend.append((None, f"Centre {f(centre)} {unit} (file metadata) · Sample rate {rate}"))
+            legend.append((None, f"Centre {f(centre)} {unit} ({meta.origin}) · Sample rate {rate}"))
             legend.append((
                 None,
                 f"Displayed span {f(fs)} {unit}, {f(lo_hz)}–{f(hi_hz)} {unit} "
@@ -939,9 +987,9 @@ def _layout_boxes(fig, ax_spec, ax_wf, cbar, drawn):
     }
 
 
-def frequency_overview(path, recorder_history=None, look_up_request=True):
+def frequency_overview(path, recorder_history=None, look_up_request=True, raw=None):
     """File metadata, request lookup and a one-line summary for the GUI (header + trailer reads only)."""
-    meta = iq_formats.read_meta(os.fspath(path))
+    meta = iq_formats.read_meta(os.fspath(path), raw)
     lookup = iq_metadata.find_request(path, meta, recorder_history) if look_up_request else None
 
     def mhz(hz):
@@ -949,7 +997,7 @@ def frequency_overview(path, recorder_history=None, look_up_request=True):
 
     parts = []
     if meta.centre_verified:
-        parts.append(f"Centre {mhz(meta.centre_hz)} MHz")
+        parts.append(f"Centre {mhz(meta.centre_hz)} MHz" + ("" if meta.origin == "file metadata" else f" ({meta.origin})"))
     elif meta.problem:
         parts.append("Centre not used (metadata inconsistent): relative axis")
     else:
@@ -1137,6 +1185,7 @@ def process_file(
     thumbnail_name=None,
     thumbnail_size=None,
     title_centre=False,
+    raw_params=None,
 ):
     """Convert one IQ recording (WAVE, XDAT, NCP or HDF5; see iq_formats) to
     <output_dir>/<stem>.png and return the PNG path.
@@ -1159,6 +1208,7 @@ def process_file(
     alone (no axes, text or markers) at thumbnail_size (width, height) pixels,
     default THUMBNAIL_SIZE; its path goes to stats["thumbnail_path"].
     title_centre: put the centre frequency (or "centre unknown") in the title.
+    raw_params: iq_formats.RawParams for a raw IQ file (sample rate, type, centre).
     None of this changes the samples, the FFT or any computed value.
     """
 
@@ -1188,7 +1238,7 @@ def process_file(
 
     t0 = time.perf_counter()
     try:
-        raw_est = _raw_estimate_seconds(path, rbw)
+        raw_est = _raw_estimate_seconds(path, rbw, raw_params)
     except Exception:
         raw_est = 0.0
 
@@ -1198,7 +1248,7 @@ def process_file(
 
     check_cancel()
     report(0.02, f"Opening {iq_formats.format_of(path) or 'file'}…")
-    snd = iq_formats.open_iq(path)
+    snd = iq_formats.open_iq(path, raw_params)
 
     with snd:
         fs = float(snd.samplerate)
@@ -1236,7 +1286,7 @@ def process_file(
         df_hz = fs / n_fft
         rbw_true = float(enbw_bins) * df_hz
 
-        part_no, part_offset_s = part_time_offset(path)
+        part_no, part_offset_s = part_time_offset(path, raw_params)
 
         # Frequency facts never stop a conversion: unreadable metadata or
         # records just leave the axis relative and the request unavailable.
@@ -1630,15 +1680,25 @@ if __name__ == "__main__":
         help=f"Also write <stem>.thumb.png: the spectrogram alone, {THUMBNAIL_SIZE[0]}x{THUMBNAIL_SIZE[1]} px",
     )
     parser.add_argument("--title-centre", action="store_true", help="Show the centre frequency in the title")
+    parser.add_argument("--recursive", action="store_true", help="With --folder: also convert recordings in subfolders "
+                        "(the output gets the same subfolders)")
+    parser.add_argument("--skip-existing", action="store_true", help="Skip recordings whose PNG exists and is newer")
+    parser.add_argument("--raw-rate", type=float, default=None, help="Raw IQ files: sample rate in samples per second")
+    parser.add_argument("--raw-type", default=None, help="Raw IQ files: sample type, for example cf32_le, ci16_le, ci8, cu8 "
+                        "(default: from the extension)")
+    parser.add_argument("--raw-centre-mhz", type=float, default=None, help="Raw IQ files: centre frequency in MHz (optional)")
     args = parser.parse_args()
 
     db_auto = args.db_min is None and args.db_max is None
+    raw = iq_formats.RawParams(args.raw_rate, args.raw_type, args.raw_centre_mhz * 1e6 if args.raw_centre_mhz else None)
 
-    def _run(wav_path, out_dir):
+    def _run(wav_path, out_dir, out_name=None):
         process_file(
             str(wav_path),
             out_dir,
             args.rbw,
+            output_name=out_name,
+            raw_params=raw,
             cmap=args.cmap,
             freq_smooth=bool(args.freq_smooth) and not args.no_freq_smooth,
             db_auto=db_auto,
@@ -1663,19 +1723,27 @@ if __name__ == "__main__":
         output_dir = args.output or (folder.rstrip("/\\") + "_output")
         os.makedirs(output_dir, exist_ok=True)
 
-        wav_files = iq_formats.list_iq_files(folder)
+        wav_files = iq_formats.list_iq_files(folder, recursive=args.recursive)
         if not wav_files:
             print(f"No IQ recordings ({iq_formats.SUFFIXES_TEXT}) found in {folder}")
             exit(1)
 
         print(f"Found {len(wav_files)} IQ recording(s). Saving results to {output_dir}/")
         failed = []
-        for wav_path in wav_files:
+        skipped = 0
+        for wav_path, out_dir, out_name in plan_batch(wav_files, output_dir, root=Path(folder)):
+            if args.skip_existing and already_converted(wav_path, out_dir / out_name):
+                skipped += 1
+                print(f"Skipped (already converted): {wav_path.name}")
+                continue
             try:
-                _run(wav_path, output_dir)
+                os.makedirs(out_dir, exist_ok=True)
+                _run(wav_path, str(out_dir), out_name)
             except Exception as exc:
                 print(f"FAILED {wav_path.name}: {exc}")
                 failed.append(wav_path.name)
+        if skipped:
+            print(f"Skipped {skipped} recording(s) that were already converted.")
         if failed:
             print(f"Finished with {len(failed)} failure(s): {', '.join(failed)}")
             raise SystemExit(1)

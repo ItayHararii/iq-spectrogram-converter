@@ -1,4 +1,4 @@
-"""Readers for common IQ recording formats from monitoring sensors: WAVE, XDAT, NCP and HDF5.
+"""Readers for common IQ recording formats: WAVE, XDAT, NCP, HDF5, SigMF and raw IQ.
 
 Every reader gives the same view of a recording: I/Q pairs as float32 (I, Q)
 scaled so that +-1.0 is full scale (an int16 sample is divided by 32768, as
@@ -16,6 +16,13 @@ not recognise is refused with what was found instead of being guessed.
   I/Q (``DIQT``) with its centre frequency, sample rate and start time.
 - HDF5 (``.h5``, ``.hdf5``): an I/Q data set as defined by Rec. ITU-R SM.2117
   (attribute ``ITU-R data set class`` = ``I/Q``). Needs the h5py package.
+- SigMF (``.sigmf-meta`` with its ``.sigmf-data``, or a ``.sigmf`` archive): the
+  open Signal Metadata Format; datatype, sample rate, centre and start time
+  from the metadata.
+- Raw IQ (``.cfile``, ``.cf32``, ``.cs16``, ``.cs8``, ``.cu8``, ``.iq``, ``.raw``; ``.bin`` and
+  ``.dat`` when chosen one by one): no header, so the sample rate, the sample type
+  and (optionally) the centre come from the user (``RawParams``) and are shown as
+  entered, never as read from the file.
 """
 
 from __future__ import annotations
@@ -37,26 +44,38 @@ FORMAT_WAVE = "WAVE"
 FORMAT_XDAT = "XDAT"
 FORMAT_NCP = "NCP"
 FORMAT_HDF5 = "HDF5"
+FORMAT_SIGMF = "SigMF"
+FORMAT_RAW = "Raw IQ"
+RAW_SUFFIXES = (".cfile", ".cf32", ".cs16", ".cs8", ".cu8", ".iq", ".raw")
+# Too common for other data to be collected from a folder; read as raw IQ only when chosen one by one.
+RAW_EXPLICIT_SUFFIXES = (".bin", ".dat")
 FORMAT_BY_SUFFIX = {
     ".wav": FORMAT_WAVE,
     ".xdat": FORMAT_XDAT,
     ".ncp": FORMAT_NCP,
     ".h5": FORMAT_HDF5,
     ".hdf5": FORMAT_HDF5,
+    ".sigmf-meta": FORMAT_SIGMF,
+    ".sigmf": FORMAT_SIGMF,
+    **{suffix: FORMAT_RAW for suffix in RAW_SUFFIXES + RAW_EXPLICIT_SUFFIXES},
 }
 SUPPORTED_SUFFIXES = tuple(FORMAT_BY_SUFFIX)
-FORMATS_TEXT = "WAVE, XDAT, NCP or HDF5"
-SUFFIXES_TEXT = ".wav, .xdat, .ncp, .h5 or .hdf5"
+FORMATS_TEXT = "WAVE, XDAT, NCP, HDF5, SigMF or raw IQ"
+SUFFIXES_TEXT = ".wav, .xdat, .ncp, .h5/.hdf5, .sigmf-meta/.sigmf or raw IQ (.cfile, .cf32, .cs16, .cs8, .cu8, .iq, .raw)"
 FILE_DIALOG_TYPES = [
-    ("IQ recordings", "*.wav *.xdat *.ncp *.h5 *.hdf5"),
+    ("IQ recordings", "*.wav *.xdat *.ncp *.h5 *.hdf5 *.sigmf-meta *.sigmf *.cfile *.cf32 *.cs16 *.cs8 *.cu8 *.iq *.raw *.bin *.dat"),
     ("WAVE", "*.wav"),
     ("XDAT", "*.xdat"),
     ("NCP", "*.ncp"),
     ("HDF5", "*.h5 *.hdf5"),
+    ("SigMF", "*.sigmf-meta *.sigmf"),
+    ("Raw IQ", "*.cfile *.cf32 *.cs16 *.cs8 *.cu8 *.iq *.raw *.bin *.dat"),
     ("All files", "*.*"),
 ]
-# Files the sensor writes beside an .xdat; choosing one means its recording.
+# Files written beside a recording; choosing one means its recording.
 XDAT_SIDECAR_SUFFIXES = (".xhdr", ".xmrk")
+SIGMF_DATA_SUFFIX = ".sigmf-data"
+SIGMF_META_SUFFIX = ".sigmf-meta"
 
 INT16_SCALE = 1.0 / 32768.0
 INT32_SCALE = 1.0 / 2147483648.0
@@ -67,7 +86,7 @@ class IQFileError(ValueError):
 
 
 def format_of(path):
-    """'WAVE', 'XDAT', 'NCP', 'HDF5', or None for any other file name."""
+    """'WAVE', 'XDAT', 'NCP', 'HDF5', 'SigMF', 'Raw IQ', or None for any other file name."""
     return FORMAT_BY_SUFFIX.get(Path(os.fspath(path)).suffix.lower())
 
 
@@ -76,22 +95,34 @@ def is_iq_file(path):
 
 
 def iq_file_for(path):
-    """The recording to convert for a chosen file: itself, or the .xdat a .xhdr / .xmrk belongs to."""
+    """The recording to convert for a chosen file: itself, the .xdat of a .xhdr / .xmrk, or the
+    .sigmf-meta of a .sigmf-data."""
     p = Path(os.fspath(path))
     if is_iq_file(p):
         return p
-    if p.suffix.lower() in XDAT_SIDECAR_SUFFIXES:
+    suffix = p.suffix.lower()
+    if suffix in XDAT_SIDECAR_SUFFIXES:
         sibling = p.with_suffix(".xdat")
+        if sibling.is_file():
+            return sibling
+    if suffix == SIGMF_DATA_SUFFIX:
+        sibling = p.with_suffix(SIGMF_META_SUFFIX)
         if sibling.is_file():
             return sibling
     return None
 
 
-def list_iq_files(folder):
-    """Every recording in a folder, sorted by name (an .xdat's .xhdr and .xmrk are not listed)."""
+def _listed(path: Path) -> bool:
+    return is_iq_file(path) and path.suffix.lower() not in RAW_EXPLICIT_SUFFIXES
+
+
+def list_iq_files(folder, recursive=False):
+    """Every recording in a folder (and its subfolders when `recursive`), sorted by path. Sidecar files
+    (.xhdr, .xmrk, .sigmf-data) and .bin / .dat files are not listed."""
     folder = Path(folder)
     try:
-        return sorted(p for p in folder.iterdir() if p.is_file() and is_iq_file(p))
+        items = folder.rglob("*") if recursive else folder.iterdir()
+        return sorted((p for p in items if p.is_file() and _listed(p)), key=lambda p: str(p).casefold())
     except OSError:
         return []
 
@@ -217,14 +248,55 @@ class _WaveReader(IQReader):
         self._snd.close()
 
 
-class _Int16BlockReader(IQReader):
-    """int16 I/Q pairs stored as one or more contiguous byte ranges of one file."""
+class SampleType:
+    """How interleaved I/Q pairs are stored, named as SigMF does: c + f32|f64|i32|i16|i8|u32|u16|u8 + _le|_be.
 
-    def __init__(self, path, blocks):
+    ``scale`` and ``offset`` map a stored value to +-1.0 full scale: an int16 is divided by 32768
+    (as soundfile does for a WAVE), an unsigned 8-bit value (RTL-SDR ``cu8``) has 128 taken off first.
+    """
+
+    _KINDS = {"f": "f", "i": "i", "u": "u"}
+
+    def __init__(self, name: str):
+        text = str(name or "").strip().lower()
+        match = re.fullmatch(r"([cr])([fiu])(8|16|32|64)(?:_(le|be))?", text)
+        if not match:
+            raise IQFileError(f"sample type {name!r} is not one of cf32_le, ci16_le, ci8, cu8, ... (SigMF names)")
+        complex_, kind, bits, endian = match.groups()
+        bits = int(bits)
+        if complex_ != "c":
+            raise IQFileError(f"sample type {name} holds real samples, not I/Q pairs")
+        if kind == "f" and bits not in (32, 64) or kind != "f" and bits == 64:
+            raise IQFileError(f"sample type {name} is not supported")
+        if bits > 8 and endian is None:
+            raise IQFileError(f"sample type {name} needs _le or _be")
+        order = "|" if bits == 8 else ("<" if endian == "le" else ">")
+        self.name = text
+        self.dtype = f"{order}{kind}{bits // 8}"
+        self.item_bytes = bits // 8
+        self.pair_bytes = 2 * self.item_bytes
+        self.float_samples = kind == "f"
+        if kind == "f":
+            self.scale, self.offset = 1.0, 0.0
+        elif kind == "i":
+            self.scale, self.offset = 1.0 / float(2 ** (bits - 1)), 0.0
+        else:
+            self.scale, self.offset = 1.0 / float(2 ** (bits - 1)), float(2 ** (bits - 1))
+
+
+INT16_LE = SampleType("ci16_le")
+
+
+class _BlockReader(IQReader):
+    """Interleaved I/Q pairs of one sample type, stored as one or more contiguous byte ranges of one file."""
+
+    def __init__(self, path, blocks, sample: SampleType = INT16_LE):
         super().__init__(path)
         # (byte offset, I/Q pairs) per block, in recording order.
         self._blocks = [(int(off), int(n)) for off, n in blocks if int(n) > 0]
         self.frames = sum(n for _off, n in self._blocks)
+        self.sample = sample
+        self.float_samples = sample.float_samples
         self._fh = None
         self._pos = 0
         self._block = 0
@@ -238,6 +310,8 @@ class _Int16BlockReader(IQReader):
     def read(self, n):
         import numpy as np
 
+        sample = self.sample
+        size = sample.pair_bytes
         want = max(0, min(int(n), self.frames - self._pos))
         out = np.empty((want, 2), dtype=np.float32)
         done = 0
@@ -245,12 +319,17 @@ class _Int16BlockReader(IQReader):
         while done < want and self._block < len(self._blocks):
             off, count = self._blocks[self._block]
             take = min(want - done, count - self._in_block)
-            fh.seek(off + self._in_block * 4)
-            raw = fh.read(take * 4)
-            got = len(raw) // 4
+            fh.seek(off + self._in_block * size)
+            raw = fh.read(take * size)
+            got = len(raw) // size
             if got:
-                pairs = np.frombuffer(raw[: got * 4], dtype="<i2").reshape(-1, 2)
-                np.multiply(pairs, np.float32(INT16_SCALE), out=out[done : done + got])
+                pairs = np.frombuffer(raw[: got * size], dtype=sample.dtype).reshape(-1, 2)
+                if sample.offset:
+                    out[done : done + got] = (pairs.astype(np.float32) - np.float32(sample.offset)) * np.float32(sample.scale)
+                elif sample.scale != 1.0:
+                    np.multiply(pairs, np.float32(sample.scale), out=out[done : done + got], casting="unsafe")
+                else:
+                    out[done : done + got] = pairs
             done += got
             self._in_block += got
             if got < take:
@@ -299,7 +378,7 @@ def _truthy(value):
     return None
 
 
-class _XdatReader(_Int16BlockReader):
+class _XdatReader(_BlockReader):
     format = FORMAT_XDAT
     layout = "int16 interleaved I/Q (layout from its .xhdr)"
 
@@ -460,7 +539,7 @@ def _ncp_index(path):
     return blocks, notes
 
 
-class _NcpReader(_Int16BlockReader):
+class _NcpReader(_BlockReader):
     format = FORMAT_NCP
 
     def __init__(self, path):
@@ -730,6 +809,158 @@ class _Hdf5Reader(IQReader):
 
 
 # ---------------------------------------------------------------------------
+# SigMF: .sigmf-meta + .sigmf-data, or both in a .sigmf archive
+# ---------------------------------------------------------------------------
+def _parse_iso_time(text):
+    try:
+        moment = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
+class _SigmfReader(_BlockReader):
+    format = FORMAT_SIGMF
+
+    def __init__(self, path):
+        import json
+        import tarfile
+
+        path = os.fspath(path)
+        name = Path(path).name
+        data_path = path
+        if Path(path).suffix.lower() == ".sigmf":
+            try:
+                with tarfile.open(path, "r:") as archive:  # uncompressed: the samples are read in place
+                    members = archive.getmembers()
+                    metas = [m for m in members if m.isfile() and m.name.lower().endswith(SIGMF_META_SUFFIX)]
+                    if not metas:
+                        raise IQFileError(f"{name}: no .sigmf-meta in the archive.")
+                    meta_member = metas[0]
+                    stem = meta_member.name[: -len(SIGMF_META_SUFFIX)]
+                    data_member = next((m for m in members if m.isfile() and m.name == stem + SIGMF_DATA_SUFFIX), None)
+                    if data_member is None:
+                        raise IQFileError(f"{name}: the archive has no {Path(stem).name}{SIGMF_DATA_SUFFIX} for its metadata.")
+                    meta_text = archive.extractfile(meta_member).read()
+                    data_offset, data_size = data_member.offset_data, data_member.size
+                    notes = [f"{len(metas)} recordings in the archive; the first is shown"] if len(metas) > 1 else []
+            except tarfile.ReadError as exc:
+                raise IQFileError(f"{name} is not an uncompressed SigMF archive (.sigmf): {exc}") from exc
+        else:
+            data_file = Path(path).with_suffix(SIGMF_DATA_SUFFIX)
+            try:
+                meta_text = Path(path).read_bytes()
+            except OSError as exc:
+                raise IQFileError(f"{name}: cannot read ({exc.strerror or exc}).") from exc
+            if not data_file.is_file():
+                raise IQFileError(f"{name}: no {data_file.name} beside it (the samples are in that file).")
+            data_path, data_offset, data_size = str(data_file), 0, data_file.stat().st_size
+            notes = []
+        try:
+            meta = json.loads(meta_text.decode("utf-8"))
+            core = meta["global"]
+        except (ValueError, KeyError, TypeError, UnicodeDecodeError) as exc:
+            raise IQFileError(f"{name}: the SigMF metadata is not valid JSON with a 'global' section.") from exc
+        try:
+            sample = SampleType(core.get("core:datatype"))
+        except IQFileError as exc:
+            raise IQFileError(f"{name}: {exc}.") from None
+        rate = _positive(_num(core.get("core:sample_rate")))
+        if rate is None:
+            raise IQFileError(f"{name}: the SigMF metadata gives no core:sample_rate.")
+        channels = int(_num(core.get("core:num_channels")) or 1)
+        if channels != 1:
+            raise IQFileError(f"{name}: {channels} channels in the recording; one I/Q channel is decoded.")
+        captures = sorted((c for c in meta.get("captures") or [] if isinstance(c, dict)),
+                          key=lambda c: _num(c.get("core:sample_start")) or 0)
+        frequencies = {_num(c.get("core:frequency")) for c in captures if _num(c.get("core:frequency")) is not None}
+        if len(frequencies) > 1:
+            raise IQFileError(f"{name}: the centre frequency changes inside the recording; one spectrogram cannot show it.")
+        pairs = data_size // sample.pair_bytes
+        if data_size % sample.pair_bytes:
+            notes.append(f"the samples end in the middle of an I/Q pair ({data_size:,} bytes)")
+        super().__init__(data_path, [(data_offset, pairs)], sample)
+        self.path = path
+        self._data_path = data_path
+        self.samplerate = float(rate)
+        self.notes = notes
+        self.layout = f"{sample.name} I/Q (SigMF)"
+        self.start_utc = _parse_iso_time(captures[0].get("core:datetime")) if captures else None
+        self._meta = iq_metadata.FileMeta(
+            present=True,
+            centre_hz=_positive(next(iter(frequencies))) if frequencies else None,
+            sample_rate_hz=float(rate),
+            data_type="complex",
+            receiver=iq_metadata._known_text(core.get("core:hw")),
+        )
+
+    def _handle(self):
+        if self._fh is None:
+            self._fh = open(self._data_path, "rb")
+        return self._fh
+
+    @property
+    def size(self):
+        return os.path.getsize(self._data_path)
+
+
+# ---------------------------------------------------------------------------
+# Raw IQ: no header; the sample rate, sample type and centre are entered by the user
+# ---------------------------------------------------------------------------
+# The type a file extension usually means (GNU Radio .cfile, RTL-SDR .cu8, HackRF .cs8, ...).
+RAW_DEFAULT_TYPES = {".cfile": "cf32_le", ".cf32": "cf32_le", ".cs16": "ci16_le", ".cs8": "ci8", ".cu8": "cu8"}
+RAW_TYPE_CHOICES = ("cf32_le", "ci16_le", "ci8", "cu8", "cf64_le", "ci32_le", "cu16_le", "cf32_be", "ci16_be")
+
+
+class RawParams:
+    """What a raw IQ file does not say: sample rate (S/s), sample type (None: from the extension) and centre (Hz)."""
+
+    def __init__(self, sample_rate=None, sample_type=None, centre_hz=None):
+        self.sample_rate = _positive(_num(sample_rate)) if sample_rate not in (None, "") else None
+        self.sample_type = str(sample_type).strip().lower() if sample_type else None
+        self.centre_hz = _positive(_num(centre_hz)) if centre_hz not in (None, "") else None
+
+    def type_for(self, path) -> str | None:
+        return self.sample_type or RAW_DEFAULT_TYPES.get(Path(os.fspath(path)).suffix.lower())
+
+
+class _RawReader(_BlockReader):
+    format = FORMAT_RAW
+
+    def __init__(self, path, raw: RawParams | None):
+        path = os.fspath(path)
+        name = Path(path).name
+        raw = raw or RawParams()
+        if not raw.sample_rate:
+            raise IQFileError(
+                f"{name}: a raw IQ file has no header. Enter its sample rate (and sample type) in "
+                "Settings → Raw IQ files."
+            )
+        type_name = raw.type_for(path)
+        if not type_name:
+            raise IQFileError(f"{name}: choose the sample type of raw IQ files in Settings → Raw IQ files.")
+        try:
+            sample = SampleType(type_name)
+        except IQFileError as exc:
+            raise IQFileError(f"{name}: {exc}.") from None
+        size = os.path.getsize(path)
+        pairs = size // sample.pair_bytes
+        super().__init__(path, [(0, pairs)], sample)
+        self.samplerate = float(raw.sample_rate)
+        if size % sample.pair_bytes:
+            self.notes.append(f"the file ends in the middle of an I/Q pair ({size:,} bytes)")
+        entered = "sample rate and centre" if raw.centre_hz else "sample rate"
+        self.layout = f"{sample.name} raw I/Q ({entered} entered in Settings)"
+        self._meta = iq_metadata.FileMeta(
+            present=bool(raw.centre_hz),
+            centre_hz=raw.centre_hz,
+            sample_rate_hz=float(raw.sample_rate),
+            data_type="complex",
+            origin="entered in Settings",
+        )
+
+
+# ---------------------------------------------------------------------------
 # Entry points
 # ---------------------------------------------------------------------------
 _READERS = {
@@ -737,11 +968,12 @@ _READERS = {
     FORMAT_XDAT: _XdatReader,
     FORMAT_NCP: _NcpReader,
     FORMAT_HDF5: _Hdf5Reader,
+    FORMAT_SIGMF: _SigmfReader,
 }
 
 
-def open_iq(path):
-    """Open a recording by its file type; raises IQFileError when it cannot be read."""
+def open_iq(path, raw: RawParams | None = None):
+    """Open a recording by its file type; raises IQFileError when it cannot be read. `raw` is used for raw IQ only."""
     path = os.fspath(path)
     fmt = format_of(path)
     if fmt is None:
@@ -749,6 +981,8 @@ def open_iq(path):
     if not os.path.isfile(path):
         raise FileNotFoundError(f"Input file not found:\n{path}")
     try:
+        if fmt == FORMAT_RAW:
+            return _RawReader(path, raw)
         return _READERS[fmt](path)
     except (IQFileError, FileNotFoundError):
         raise
@@ -756,13 +990,13 @@ def open_iq(path):
         raise IQFileError(f"Cannot read {Path(path).name} ({exc.strerror or exc}).") from exc
 
 
-def iq_info(path):
+def iq_info(path, raw: RawParams | None = None):
     """Format, sample rate, sample count, channels, duration and size from the headers only."""
-    with open_iq(path) as reader:
+    with open_iq(path, raw) as reader:
         return reader.info()
 
 
-def read_meta(path):
+def read_meta(path, raw: RawParams | None = None):
     """The file's own frequency facts (centre, bandwidth, sample rate, receiver), headers only."""
-    with open_iq(path) as reader:
+    with open_iq(path, raw) as reader:
         return reader.meta

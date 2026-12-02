@@ -7,10 +7,12 @@ the spectrogram the WAVE gives, plus the frequency facts it carries itself.
 
 from __future__ import annotations
 
+import json
 import os
 import struct
 import subprocess
 import sys
+import time
 import wave
 from pathlib import Path
 
@@ -184,9 +186,39 @@ def write_hdf5(path: Path, pcm, *, sectors=False, inverted=False, flat=False):
     return path
 
 
-def convert(path, out, rbw=500.0):
+def write_sigmf(path: Path, pcm, *, archive=False):
+    """SigMF metadata + data (ci16_le), or both packed in an uncompressed .sigmf archive."""
+    meta = {
+        "global": {"core:datatype": "ci16_le", "core:sample_rate": FS, "core:version": "1.0.0", "core:hw": "test-sdr"},
+        "captures": [{"core:sample_start": 0, "core:frequency": CENTRE_HZ, "core:datetime": "2026-01-21T14:51:06.001Z"}],
+        "annotations": [],
+    }
+    if not archive:
+        path.with_suffix(".sigmf-data").write_bytes(pcm.tobytes())
+        path.with_suffix(".sigmf-meta").write_text(json.dumps(meta), encoding="utf-8")
+        return path.with_suffix(".sigmf-meta")
+    import io
+    import tarfile
+
+    with tarfile.open(path, "w") as tar:
+        for name, data in (("rec/rec.sigmf-meta", json.dumps(meta).encode()), ("rec/rec.sigmf-data", pcm.tobytes())):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return path
+
+
+def write_raw(path: Path, pcm):
+    path.write_bytes(pcm.tobytes())
+    return path
+
+
+RAW = iq_formats.RawParams(FS, None, CENTRE_HZ)
+
+
+def convert(path, out, rbw=500.0, raw=None):
     stats = {}
-    iq_data.process_file(str(path), str(out), rbw, stats=stats, range_markers=False)
+    iq_data.process_file(str(path), str(out), rbw, stats=stats, range_markers=False, raw_params=raw)
     return stats
 
 
@@ -257,6 +289,96 @@ def test_header_info_and_metadata_for_every_format(tmp_path):
         overview = iq_data.frequency_overview(path, look_up_request=False)
         expected = "Centre unknown" if fmt == "WAVE" else "Centre 466.4 MHz"
         assert overview["text"].startswith(expected), (fmt, overview["text"])
+
+
+@pytest.mark.parametrize(
+    "fmt, writer, name",
+    [
+        ("SigMF", write_sigmf, "rec.sigmf-meta"),
+        ("SigMF", lambda p, pcm: write_sigmf(p, pcm, archive=True), "rec.sigmf"),
+        ("Raw IQ", write_raw, "rec.cs16"),
+    ],
+)
+def test_sigmf_and_raw_give_the_wave_spectrogram(tmp_path, reference, fmt, writer, name):
+    pcm, ref = reference
+    path = writer(tmp_path / name, pcm)
+    stats = convert(path, tmp_path / "out", raw=RAW)
+    assert stats["source"]["format"] == fmt and stats["n_samples"] == len(pcm) and stats["fs"] == FS
+    for key in COMPARED:
+        np.testing.assert_array_equal(stats[key], ref[key], err_msg=key)
+    assert stats["frequency_axis"]["absolute"] and stats["frequency_axis"]["centre_hz"] == CENTRE_HZ
+    assert abs(stats["peak_rf_hz"] - (CENTRE_HZ + TONES[0][0])) <= stats["df_hz"]
+    origin = "entered in Settings" if fmt == "Raw IQ" else "file metadata"
+    assert stats["file_meta"]["origin"] == origin
+
+
+@pytest.mark.parametrize("type_name, encode", [
+    ("cf32_le", lambda iq: np.column_stack((iq.real, iq.imag)).astype("<f4")),
+    ("cf64_le", lambda iq: np.column_stack((iq.real, iq.imag)).astype("<f8")),
+    ("ci8", lambda iq: np.clip(np.round(np.column_stack((iq.real, iq.imag)) * 127), -128, 127).astype("i1")),
+    ("cu8", lambda iq: np.clip(np.round(np.column_stack((iq.real, iq.imag)) * 127 + 128), 0, 255).astype("u1")),
+    ("ci16_be", lambda iq: np.round(np.column_stack((iq.real, iq.imag)) * 32767).astype(">i2")),
+])
+def test_raw_sample_types_put_the_tone_in_the_right_place(tmp_path, type_name, encode):
+    n = 8000
+    t = np.arange(n) / FS
+    iq = 0.6 * np.exp(2j * np.pi * 25_000.0 * t)
+    path = tmp_path / "rec.raw"
+    path.write_bytes(encode(iq).tobytes())
+    stats = convert(path, tmp_path / "out", raw=iq_formats.RawParams(FS, type_name, None))
+    assert stats["n_samples"] == n and not stats["frequency_axis"]["absolute"]
+    assert abs(stats["peak_freq_hz"] - 25_000.0) <= stats["df_hz"], type_name
+    assert stats["peak_db"] > -10, f"{type_name}: full scale is kept ({stats['peak_db']:.1f} dBFS)"
+
+
+def test_raw_and_sigmf_refuse_what_they_cannot_know(tmp_path):
+    pcm = _pairs(4000)
+    raw = write_raw(tmp_path / "x.iq", pcm)
+    with pytest.raises(iq_formats.IQFileError, match="Enter its sample rate"):
+        iq_formats.open_iq(raw)
+    with pytest.raises(iq_formats.IQFileError, match="choose the sample type"):
+        iq_formats.open_iq(raw, iq_formats.RawParams(FS))
+    assert iq_formats.iq_info(tmp_path / "x.iq", iq_formats.RawParams(FS, "ci16_le"))["frames"] == 4000
+    cu8 = write_raw(tmp_path / "y.cu8", pcm)
+    assert iq_formats.iq_info(cu8, iq_formats.RawParams(FS))["layout"].startswith("cu8 raw I/Q"), "type from the extension"
+    meta = write_sigmf(tmp_path / "s.sigmf-meta", pcm)
+    data = json.loads(meta.read_text(encoding="utf-8"))
+    data["global"]["core:datatype"] = "rf32_le"
+    meta.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(iq_formats.IQFileError, match="real samples"):
+        iq_formats.open_iq(meta)
+    meta.with_suffix(".sigmf-data").unlink()
+    with pytest.raises(iq_formats.IQFileError, match="no s.sigmf-data"):
+        iq_formats.open_iq(meta)
+    (tmp_path / "orphan.sigmf-data").write_bytes(pcm.tobytes())
+    assert iq_formats.iq_file_for(tmp_path / "orphan.sigmf-data") is None, "samples without metadata are not a recording"
+    write_sigmf(tmp_path / "t.sigmf-meta", pcm)
+    assert iq_formats.iq_file_for(tmp_path / "t.sigmf-data") == tmp_path / "t.sigmf-meta"
+
+
+def test_folder_listing_subfolders_planning_and_skipping(tmp_path):
+    pcm = _pairs(4000)
+    root = tmp_path / "in"
+    (root / "day 1").mkdir(parents=True)
+    write_wave(root / "a.wav", pcm)
+    write_raw(root / "a.cu8", pcm)
+    write_sigmf(root / "day 1" / "b.sigmf-meta", pcm)
+    write_raw(root / "day 1" / "notes.bin", pcm)  # .bin only when chosen one by one
+    top = [p.name for p in iq_formats.list_iq_files(root)]
+    assert top == ["a.cu8", "a.wav"]
+    deep = [p.relative_to(root).as_posix() for p in iq_formats.list_iq_files(root, recursive=True)]
+    assert deep == ["a.cu8", "a.wav", "day 1/b.sigmf-meta"]
+    out = tmp_path / "out"
+    plan = iq_data.plan_batch(iq_formats.list_iq_files(root, recursive=True), out, root=root)
+    assert [(p.name, d.relative_to(out).as_posix(), n) for p, d, n in plan] == [
+        ("a.cu8", ".", "a.png"), ("a.wav", ".", "a (2).png"), ("b.sigmf-meta", "day 1", "b.png"),
+    ]
+    png = out / "day 1" / "b.png"
+    png.parent.mkdir(parents=True)
+    png.write_bytes(b"png")
+    assert iq_data.already_converted(root / "day 1" / "b.sigmf-meta", png)
+    os.utime(root / "day 1" / "b.sigmf-data", (time.time() + 60, time.time() + 60))
+    assert not iq_data.already_converted(root / "day 1" / "b.sigmf-meta", png), "changed samples are converted again"
 
 
 # ---------------------------------------------------------------------------

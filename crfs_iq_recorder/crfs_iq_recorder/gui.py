@@ -195,9 +195,9 @@ from .theme import (
     fit_window_to_screen,
     polish_combo,
     restyle,
-    theme_toggle_icon,
     theme_toggle_tooltip,
 )
+from .header_controls import IconButton, ThemeSwitch
 from .validation import ValidationError, parse_connection, parse_recorded_time
 from .worker_threads import stop_worker_threads
 from .worker_threads import track as track_worker_thread
@@ -602,14 +602,6 @@ class MainWindow(QMainWindow):
         ver = QLabel(f"v{__version__}")
         ver.setObjectName("headerSub")
         layout.addWidget(ver)
-        self.theme_btn = QPushButton()
-        self.theme_btn.setObjectName("themeToggle")
-        self.theme_btn.setAutoDefault(False)
-        self.theme_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.theme_btn.setIconSize(QSize(20, 20))
-        self.theme_btn.setFixedSize(36, 36)
-        self.theme_btn.clicked.connect(self._toggle_theme)
-        layout.addWidget(self.theme_btn)
         self.activity_btn = QPushButton("Hide log")
         self.activity_btn.setObjectName("ghost")
         self.activity_btn.setAutoDefault(False)
@@ -621,11 +613,18 @@ class MainWindow(QMainWindow):
         self.sftp_btn.setToolTip("Browse, download and merge the recordings stored on the sensor")
         self.sftp_btn.clicked.connect(self._open_sftp)
         layout.addWidget(self.sftp_btn)
-        settings_btn = QPushButton("Settings")
-        settings_btn.setObjectName("ghost")
-        settings_btn.setAutoDefault(False)
-        settings_btn.clicked.connect(self._open_settings)
-        layout.addWidget(settings_btn)
+        # Far right, in this order: Light/Dark switch, then the gear (Settings last).
+        layout.addSpacing(4)
+        self.theme_btn = ThemeSwitch(current_mode())
+        self.theme_btn.clicked.connect(self._toggle_theme)
+        layout.addWidget(self.theme_btn)
+        self.settings_btn = IconButton("gear")
+        self.settings_btn.setToolTip("Settings")
+        self.settings_btn.setAccessibleName("Settings")
+        self.settings_btn.clicked.connect(self._open_settings)
+        layout.addWidget(self.settings_btn)
+        QWidget.setTabOrder(self.sftp_btn, self.theme_btn)
+        QWidget.setTabOrder(self.theme_btn, self.settings_btn)
         return bar
 
     def _sensor_strip(self) -> QWidget:
@@ -1144,8 +1143,10 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "theme_btn"):
             return
         tip = theme_toggle_tooltip()
-        self.theme_btn.setText("")
-        self.theme_btn.setIcon(theme_toggle_icon())
+        # Slide only when the user just switched; the first sync at startup snaps.
+        self.theme_btn.set_mode(current_mode(), animate=getattr(self, "_theme_user_toggle", False))
+        self.theme_btn.refresh()
+        self.settings_btn.update()
         self.theme_btn.setToolTip(tip)
         self.theme_btn.setAccessibleName(tip)
         self.theme_btn.setAccessibleDescription(tip)
@@ -1160,7 +1161,11 @@ class MainWindow(QMainWindow):
         polish_combo(self.format_combo)
         for combo in (self.event_combo, self.class_combo, self.sheet_combo, self.wait_unit):
             polish_combo(combo)
-        self._sync_theme_button()
+        self._theme_user_toggle = True
+        try:
+            self._sync_theme_button()
+        finally:
+            self._theme_user_toggle = False
         self._capture_session_into_conn()
         save_settings(self._conn.persistable())
         if self._sftp_win is not None:

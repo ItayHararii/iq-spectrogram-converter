@@ -3,8 +3,11 @@ IQ Spectrogram Converter
 
 Turns an IQ recording into a PNG: spectrum on top (dBFS/bin, average +
 peak-hold) and spectrogram underneath. Works with recordings from any
-sensor that writes WAVE (stereo, I left and Q right), XDAT, NCP or HDF5
-(ITU-R SM.2117).
+sensor that writes WAVE (stereo, I left and Q right), XDAT, NCP, HDF5
+(ITU-R SM.2117), SigMF or raw IQ (.cfile, .cf32, .cs16, .cs8, .cu8).
+Raw IQ has no header: set its sample rate (and sample type) in
+Settings > Raw IQ files. Settings > Folders: include subfolders, skip
+recordings already converted. (1.10.0)
 
 
 RUN THE GUI

@@ -23,7 +23,11 @@ from iq_theme import (
     PT_HEADER,
     PT_SMALL,
     PrimaryButton,
-    ThemeToggle,
+    DropZone,
+    IconButton,
+    InfoShim,
+    SegmentedControl,
+    ThemeSwitch,
     Tooltip,
     apply_option_db,
     apply_ttk_styles,
@@ -78,7 +82,7 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 # Converts IQ recordings from any sensor that writes these formats (same Sensorz look as the IQ Recorder).
 APP_NAME = "IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
@@ -99,6 +103,7 @@ def resource_dir() -> Path:
 
 APP_DIR = app_dir()
 SETTINGS_NAME = ".iq_gui_settings.json"
+RAW_TYPE_AUTO = "By extension"
 CONVERTER_FOLDER_NAME = "IQ Spectogram Converter"
 
 
@@ -215,6 +220,44 @@ def parse_drop_paths(data):
             i += 1
         items.append("".join(buf))
     return [item for item in items if item]
+
+
+FOLDER_PLACEHOLDER = "Convert this whole folder"
+
+
+def _browse_file_or_folder(parent, initial_dir, filetypes):
+    """Windows Open dialog that returns the clicked file, or the shown folder when Open is pressed without one."""
+    import ctypes
+    from ctypes import wintypes
+
+    class OPENFILENAMEW(ctypes.Structure):
+        _fields_ = [
+            ("lStructSize", wintypes.DWORD), ("hwndOwner", wintypes.HWND), ("hInstance", wintypes.HINSTANCE),
+            ("lpstrFilter", wintypes.LPCWSTR), ("lpstrCustomFilter", wintypes.LPWSTR), ("nMaxCustFilter", wintypes.DWORD),
+            ("nFilterIndex", wintypes.DWORD), ("lpstrFile", wintypes.LPWSTR), ("nMaxFile", wintypes.DWORD),
+            ("lpstrFileTitle", wintypes.LPWSTR), ("nMaxFileTitle", wintypes.DWORD), ("lpstrInitialDir", wintypes.LPCWSTR),
+            ("lpstrTitle", wintypes.LPCWSTR), ("Flags", wintypes.DWORD), ("nFileOffset", wintypes.WORD),
+            ("nFileExtension", wintypes.WORD), ("lpstrDefExt", wintypes.LPCWSTR), ("lCustData", wintypes.LPARAM),
+            ("lpfnHook", ctypes.c_void_p), ("lpTemplateName", wintypes.LPCWSTR), ("pvReserved", ctypes.c_void_p),
+            ("dwReserved", wintypes.DWORD), ("FlagsEx", wintypes.DWORD),
+        ]
+
+    filter_text = "".join(f"{label}\0{patterns.replace(' ', ';')}\0" for label, patterns in filetypes) + "\0"
+    buffer = ctypes.create_unicode_buffer(FOLDER_PLACEHOLDER, 32768)
+    ofn = OPENFILENAMEW()
+    ofn.lStructSize = ctypes.sizeof(OPENFILENAMEW)
+    ofn.hwndOwner = parent.winfo_toplevel().winfo_id() and ctypes.windll.user32.GetParent(parent.winfo_toplevel().winfo_id())
+    ofn.lpstrFilter = filter_text
+    ofn.nFilterIndex = 1
+    ofn.lpstrFile = ctypes.cast(buffer, wintypes.LPWSTR)
+    ofn.nMaxFile = len(buffer)
+    ofn.lpstrInitialDir = str(initial_dir)
+    ofn.lpstrTitle = "Choose an IQ recording, or press Open to convert the whole folder"
+    # OFN_EXPLORER | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_NOVALIDATE | OFN_DONTADDTORECENT
+    ofn.Flags = 0x00080000 | 0x00000800 | 0x00000008 | 0x00000100 | 0x02000000
+    if not ctypes.windll.comdlg32.GetOpenFileNameW(ctypes.byref(ofn)):
+        return ""
+    return buffer.value
 
 
 def unique_output_names(wav_paths):
@@ -353,6 +396,14 @@ class IQConverterGUI(_TkBase):
         self.open_when_done_var = tk.BooleanVar(value=True)
         self.range_markers_var = tk.BooleanVar(value=True)
         self.recorder_history_var = tk.StringVar(value="")
+        self.raw_rate_var = tk.StringVar(value="")
+        self.raw_rate_unit_var = tk.StringVar(value="MHz")
+        self.raw_type_var = tk.StringVar(value=RAW_TYPE_AUTO)
+        self.raw_centre_var = tk.StringVar(value="")
+        self.recursive_var = tk.BooleanVar(value=False)
+        self.skip_existing_var = tk.BooleanVar(value=False)
+        self._job_raw_params = None
+        self._job_skipped = 0
 
         self._logo_photo = None
         self._window_icon_photo = None
@@ -482,20 +533,28 @@ class IQConverterGUI(_TkBase):
         apply_option_db(self, p)
         self._recolor_tk(p)
         if hasattr(self, "theme_btn"):
-            self.theme_btn.set_state(mode, p)
-            tip = theme_toggle_tooltip(mode)
+            # Slide only for a user's click / key press; startup and restores snap.
+            self.theme_btn.set_state(mode, p, animate=getattr(self, "_theme_user_toggle", False))
             self.theme_btn.configure(takefocus=1)
-            self._set_widget_tooltip(self.theme_btn, tip)
+            self._set_widget_tooltip(self.theme_btn, theme_toggle_tooltip(mode))
+        if hasattr(self, "settings_btn"):
+            self.settings_btn.set_palette(p)
         if hasattr(self, "convert_button"):
             self.convert_button.apply_palette(p)
         if hasattr(self, "cmap_combo"):
             color_combobox_popdown(self.cmap_combo, p)
         self._sync_preset_highlight()
+        if hasattr(self, "drop_zone"):
+            self.drop_zone.set_palette()
         apply_windows_titlebar(self, dark=(mode == DARK_MODE))
 
     def _toggle_theme(self):
         next_mode = DARK_MODE if current_mode() != DARK_MODE else LIGHT_MODE
-        self.apply_theme(next_mode)
+        self._theme_user_toggle = True
+        try:
+            self.apply_theme(next_mode)
+        finally:
+            self._theme_user_toggle = False
         self._save_settings()
 
     def _recolor_tk(self, p):
@@ -761,6 +820,19 @@ class IQConverterGUI(_TkBase):
         theme = data.get("ui_theme")
         if isinstance(theme, str):
             self._ui_theme = normalize_theme(theme)
+        for key, var in (("raw_rate", self.raw_rate_var), ("raw_centre_mhz", self.raw_centre_var)):
+            value = data.get(key)
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                var.set(str(value).strip())
+        unit = data.get("raw_rate_unit")
+        if unit in ("Hz", "MHz"):
+            self.raw_rate_unit_var.set(unit)
+        raw_type = data.get("raw_type")
+        if raw_type in iq_formats.RAW_TYPE_CHOICES:
+            self.raw_type_var.set(raw_type)
+        for key, var in (("recursive", self.recursive_var), ("skip_existing", self.skip_existing_var)):
+            if isinstance(data.get(key), bool):
+                var.set(data[key])
         remapped = False
         if isinstance(out, str) and out.strip() and self.output_var.get().strip() != out.strip():
             remapped = True
@@ -783,6 +855,12 @@ class IQConverterGUI(_TkBase):
             "range_markers": bool(self.range_markers_var.get()),
             "recorder_history": self.recorder_history_var.get().strip(),
             "ui_theme": normalize_theme(getattr(self, "_ui_theme", current_mode())),
+            "raw_rate": self.raw_rate_var.get().strip(),
+            "raw_rate_unit": self.raw_rate_unit_var.get(),
+            "raw_type": self.raw_type_var.get() if self.raw_type_var.get() in iq_formats.RAW_TYPE_CHOICES else "",
+            "raw_centre_mhz": self.raw_centre_var.get().strip(),
+            "recursive": bool(self.recursive_var.get()),
+            "skip_existing": bool(self.skip_existing_var.get()),
         }
         try:
             path = self._settings_path()
@@ -831,12 +909,12 @@ class IQConverterGUI(_TkBase):
         )
         self._title_label.pack(side="left")
 
-        self.theme_btn = ThemeToggle(self._header_right, command=self._toggle_theme)
-        self.theme_btn.pack(side="right")
-        self.settings_btn = ttk.Button(
-            self._header_right, text="⚙  Settings", style="Secondary.TButton", command=self._open_settings
-        )
-        self.settings_btn.pack(side="right", padx=(0, s(self, 10)))
+        # Right to left: Settings gear (far right), Light/Dark switch, version (secondary).
+        # Created switch-first so Tab visits them left to right.
+        self.theme_btn = ThemeSwitch(self._header_right, command=self._toggle_theme)
+        self.settings_btn = IconButton(self._header_right, command=self._open_settings, kind="gear")
+        self.settings_btn.pack(side="right")
+        self.theme_btn.pack(side="right", padx=(0, s(self, 10)))
         # Shown only while a downloaded update waits.
         self.update_restart_btn = ttk.Button(
             self._header_right, text="Restart and update", style="Secondary.TButton", command=self._update_restart
@@ -848,7 +926,7 @@ class IQConverterGUI(_TkBase):
             fg=p.muted,
             font=(FONT_UI, PT_SMALL),
         )
-        self._version_label.pack(side="right", padx=(0, s(self, 12)))
+        self._version_label.pack(side="right", padx=(0, s(self, 14)))
 
         self._header_rule = tk.Frame(self, bg=p.border, height=1, bd=0, highlightthickness=0)
         self._header_rule.pack(fill="x")
@@ -880,27 +958,22 @@ class IQConverterGUI(_TkBase):
         ttk.Label(files, text="Conversion", style="SectionTitle.TLabel").grid(
             row=0, column=0, columnspan=2, sticky="w"
         )
-        ttk.Label(
+        # Drop zone: icon, prompt, formats and a visible Browse; after a choice it shows the
+        # (shortened) path and a one-line summary. Full path in the hover tooltip.
+        self.drop_zone = DropZone(
             files,
-            text=f"Drop or browse an IQ recording ({iq_formats.FORMATS_TEXT}) or a folder of recordings; "
-            "choose where the PNGs go and the RBW.",
-            style="Muted.TLabel",
-        ).grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, s(self, 8)))
-
-        ttk.Label(files, text="IQ recording or folder", style="Field.TLabel").grid(
-            row=2, column=0, sticky="w", pady=(0, s(self, 4))
+            self.choose_input,
+            self._on_drop,
+            palette_getter=current_palette,
+            dnd_files=DND_FILES if _HAS_DND else None,
+            root=self if _HAS_DND else None,
         )
-        self.input_entry = ttk.Entry(files, textvariable=self.input_var, style="App.TEntry")
-        self.input_entry.grid(row=3, column=0, sticky="ew")
-        self.browse_input_btn = ttk.Button(
-            files, text="Browse", style="Browse.TButton", command=self.choose_input
-        )
-        self.browse_input_btn.grid(row=3, column=1, sticky="e", padx=(s(self, 10), 0))
-
-        self.file_info_label = ttk.Label(
-            files, textvariable=self.file_info_var, style="Hint.TLabel"
-        )
-        self.file_info_label.grid(row=4, column=0, columnspan=2, sticky="w", pady=(s(self, 6), s(self, 10)))
+        self.drop_zone.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(s(self, 10), s(self, 12)))
+        self.browse_input_btn = self.drop_zone.browse_button
+        self.file_info_label = InfoShim(self._sync_drop_zone)
+        self.file_info_var.trace_add("write", lambda *_: self._sync_drop_zone())
+        self.input_var.trace_add("write", lambda *_: self._sync_drop_zone())
+        self._sync_drop_zone()
 
         ttk.Label(files, text="Output folder", style="Field.TLabel").grid(
             row=5, column=0, sticky="w", pady=(0, s(self, 4))
@@ -908,7 +981,7 @@ class IQConverterGUI(_TkBase):
         self.output_entry = ttk.Entry(files, textvariable=self.output_var, style="App.TEntry")
         self.output_entry.grid(row=6, column=0, sticky="ew")
         self.browse_output_btn = ttk.Button(
-            files, text="Browse", style="Browse.TButton", command=self.choose_output
+            files, text="Browse", style="Browse.TButton", width=9, command=self.choose_output
         )
         self.browse_output_btn.grid(row=6, column=1, sticky="e", padx=(s(self, 10), 0))
 
@@ -916,19 +989,17 @@ class IQConverterGUI(_TkBase):
         rbw_row.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(s(self, 12), 0))
         rbw_label = ttk.Label(rbw_row, text="RBW", style="Field.TLabel")
         rbw_label.pack(side="left")
-        self.rbw_entry = ttk.Entry(rbw_row, textvariable=self.rbw_var, width=12, style="App.TEntry")
-        self.rbw_entry.pack(side="left", padx=(s(self, 10), s(self, 6)))
-        ttk.Label(rbw_row, text="Hz", style="Muted.TLabel").pack(side="left", padx=(0, s(self, 14)))
-        self._preset_buttons = []
-        for label, value in RBW_PRESETS:
-            btn = ttk.Button(
-                rbw_row,
-                text=label,
-                style="Preset.TButton",
-                command=lambda v=value: self.rbw_var.set(v),
-            )
-            btn.pack(side="left", padx=3)
-            self._preset_buttons.append(btn)
+        # One segmented control for the presets; the custom entry below stays in sync with it.
+        self.rbw_segments = SegmentedControl(
+            rbw_row, RBW_PRESETS, self.rbw_var, palette_getter=current_palette
+        )
+        self.rbw_segments.pack(side="left", padx=(s(self, 12), s(self, 16)))
+        custom_label = ttk.Label(rbw_row, text="Custom", style="Muted.TLabel")
+        custom_label.pack(side="left")
+        self.rbw_entry = ttk.Entry(rbw_row, textvariable=self.rbw_var, width=9, style="App.TEntry")
+        self.rbw_entry.pack(side="left", padx=(s(self, 8), s(self, 6)))
+        ttk.Label(rbw_row, text="Hz", style="Muted.TLabel").pack(side="left")
+        self._preset_buttons = [self.rbw_segments]
 
         # Display and Updates live in the Settings window (header button); built once, shown on demand.
         self._build_settings_window()
@@ -1133,8 +1204,8 @@ class IQConverterGUI(_TkBase):
 
         self._set_widget_tooltip(rbw_label, RBW_TOOLTIP)
         self._set_widget_tooltip(self.rbw_entry, RBW_TOOLTIP)
-        for btn in self._preset_buttons:
-            self._set_widget_tooltip(btn, RBW_TOOLTIP)
+        self._set_widget_tooltip(self.rbw_segments, RBW_TOOLTIP)
+        self._set_widget_tooltip(custom_label, "Type any RBW in Hz; a matching preset lights up.")
         self._set_widget_tooltip(cmap_label, "Color mapping for the spectrogram.")
         self._set_widget_tooltip(self.cmap_combo, "Color mapping for the spectrogram.")
         self._set_widget_tooltip(
@@ -1216,6 +1287,8 @@ class IQConverterGUI(_TkBase):
         sections = []
         for title, hint in (
             ("Display", "Colormap, dB scale, frequency range markers, and what happens after a conversion."),
+            ("Raw IQ files", "Raw files (.cfile, .cf32, .cs16, .cs8, .cu8, ...) have no header: enter what they hold."),
+            ("Folders", "How a folder of recordings is converted."),
             ("Updates", "New versions of the IQ Spectrogram Converter from its GitHub releases."),
         ):
             card = self._make_card(outer)
@@ -1225,10 +1298,86 @@ class IQConverterGUI(_TkBase):
             ttk.Label(inner, text=title, style="SectionTitle.TLabel").pack(anchor="w")
             ttk.Label(inner, text=hint, style="Muted.TLabel").pack(anchor="w")
             sections.append(inner)
-        self._settings_display, self._settings_updates = sections
+        self._settings_display, raw_section, folder_section, self._settings_updates = sections
+        self._build_raw_settings(raw_section)
+        self._build_folder_settings(folder_section)
         buttons = ttk.Frame(outer, style="App.TFrame")
         buttons.pack(fill="x")
         ttk.Button(buttons, text="Close", style="Secondary.TButton", command=self._close_settings).pack(side="right")
+
+    def _build_raw_settings(self, body):
+        row = ttk.Frame(body, style="Surface.TFrame")
+        row.pack(fill="x", pady=(10, 0))
+        ttk.Label(row, text="Sample rate", style="Field.TLabel").pack(side="left")
+        self.raw_rate_entry = ttk.Entry(row, textvariable=self.raw_rate_var, width=12, style="App.TEntry")
+        self.raw_rate_entry.pack(side="left", padx=(8, 4))
+        self.raw_rate_unit_combo = ttk.Combobox(
+            row, textvariable=self.raw_rate_unit_var, values=("MHz", "Hz"), state="readonly", width=5
+        )
+        self.raw_rate_unit_combo.pack(side="left")
+        ttk.Label(row, text="Sample type", style="Field.TLabel").pack(side="left", padx=(16, 0))
+        self.raw_type_combo = ttk.Combobox(
+            row, textvariable=self.raw_type_var, values=(RAW_TYPE_AUTO, *iq_formats.RAW_TYPE_CHOICES),
+            state="readonly", width=13,
+        )
+        self.raw_type_combo.pack(side="left", padx=(8, 0))
+        row2 = ttk.Frame(body, style="Surface.TFrame")
+        row2.pack(fill="x", pady=(8, 0))
+        ttk.Label(row2, text="Centre MHz (optional)", style="Field.TLabel").pack(side="left")
+        self.raw_centre_entry = ttk.Entry(row2, textvariable=self.raw_centre_var, width=12, style="App.TEntry")
+        self.raw_centre_entry.pack(side="left", padx=(8, 0))
+        for widget in (self.raw_rate_entry, self.raw_centre_entry):
+            widget.bind("<FocusOut>", lambda *_: self._on_raw_options_changed())
+            widget.bind("<Return>", lambda *_: self._on_raw_options_changed())
+        for widget in (self.raw_rate_unit_combo, self.raw_type_combo):
+            widget.bind("<<ComboboxSelected>>", lambda *_: self._on_raw_options_changed())
+
+    def _build_folder_settings(self, body):
+        row = ttk.Frame(body, style="Surface.TFrame")
+        row.pack(fill="x", pady=(10, 0))
+        self.recursive_check = ttk.Checkbutton(
+            row, text="Include subfolders", variable=self.recursive_var,
+            style="Surface.TCheckbutton", command=self._on_folder_options_changed,
+        )
+        self.recursive_check.pack(side="left")
+        self.skip_existing_check = ttk.Checkbutton(
+            row, text="Skip recordings already converted", variable=self.skip_existing_var,
+            style="Surface.TCheckbutton", command=self._on_folder_options_changed,
+        )
+        self.skip_existing_check.pack(side="left", padx=(16, 0))
+
+    def _on_raw_options_changed(self):
+        self._save_settings()
+        self._schedule_inspect()
+
+    def _on_folder_options_changed(self):
+        self._save_settings()
+        self._schedule_inspect()
+
+    def _raw_params(self):
+        """iq_formats.RawParams from Settings → Raw IQ files, or None when nothing usable is entered."""
+        try:
+            rate = float(self.raw_rate_var.get().strip())
+        except ValueError:
+            rate = None
+        if rate is not None and (rate != rate or rate <= 0):
+            rate = None
+        if rate is not None and self.raw_rate_unit_var.get() == "MHz":
+            rate *= 1e6
+        raw_type = self.raw_type_var.get()
+        raw_type = raw_type if raw_type in iq_formats.RAW_TYPE_CHOICES else None
+        try:
+            centre = float(self.raw_centre_var.get().strip()) * 1e6
+        except ValueError:
+            centre = None
+        if centre is not None and (centre != centre or centre <= 0):
+            centre = None
+        if rate is None and raw_type is None and centre is None:
+            return None
+        return iq_formats.RawParams(sample_rate=rate, sample_type=raw_type, centre_hz=centre)
+
+    def _folder_files(self, folder):
+        return iq_formats.list_iq_files(folder, recursive=bool(self.recursive_var.get()))
 
     def _open_settings(self):
         win = self._settings_win
@@ -1299,7 +1448,7 @@ class IQConverterGUI(_TkBase):
             if staged is not None:
                 self.update_summary_var.set(f"Installed {__version__} · version {staged.version} ready")
                 if not self.update_restart_btn.winfo_ismapped():
-                    self.update_restart_btn.pack(side="right", padx=(0, px(self, 10)), after=self.settings_btn)
+                    self.update_restart_btn.pack(side="right", padx=(0, px(self, 10)), after=self._version_label)
                 self.update_restart_btn.configure(state="normal" if ready else "disabled")
             else:
                 self.update_summary_var.set(f"Installed {__version__}" + (" · checking…" if self._update_checking else ""))
@@ -1448,12 +1597,28 @@ class IQConverterGUI(_TkBase):
         self._on_close()
 
     def _sync_preset_highlight(self):
-        current = self.rbw_var.get().strip()
-        for btn, (_label, value) in zip(self._preset_buttons, RBW_PRESETS):
-            try:
-                btn.configure(style="PresetSelected.TButton" if value == current else "Preset.TButton")
-            except tk.TclError:
-                pass
+        segments = getattr(self, "rbw_segments", None)
+        if segments is not None:
+            segments.set_palette()
+
+    def _sync_drop_zone(self):
+        zone = getattr(self, "drop_zone", None)
+        shim = getattr(self, "file_info_label", None)
+        if zone is None or shim is None:
+            return
+        raw = self.input_var.get().strip()
+        if not raw:
+            zone.set_content("", "", "hint")
+            return
+        try:
+            exists = os.path.exists(raw)
+            is_dir = os.path.isdir(raw)
+        except OSError:
+            exists = is_dir = False
+        if not exists:
+            zone.set_content(raw, "Not found.", "warn")
+            return
+        zone.set_content(raw, self.file_info_var.get(), shim.kind, is_dir)
 
     def _enable_drag_drop(self):
         if not _HAS_DND:
@@ -1542,7 +1707,8 @@ class IQConverterGUI(_TkBase):
             except tk.TclError:
                 pass
         entry_state = "disabled" if busy else "normal"
-        for entry in (self.input_entry, self.output_entry, self.rbw_entry, getattr(self, "history_entry", None)):
+        self.drop_zone.set_enabled(not busy)
+        for entry in (self.output_entry, self.rbw_entry, getattr(self, "history_entry", None)):
             if entry is None:
                 continue
             try:
@@ -1700,25 +1866,26 @@ class IQConverterGUI(_TkBase):
         markers = bool(self.range_markers_var.get())
         history = self._recorder_history_setting()
         threading.Thread(
-            target=self._inspect_worker, args=(str(path), rbw, token, markers, history), daemon=True
+            target=self._inspect_worker, args=(str(path), rbw, token, markers, history, self._raw_params()),
+            daemon=True,
         ).start()
 
-    def _inspect_worker(self, path, rbw, token, markers=True, history=None):
+    def _inspect_worker(self, path, rbw, token, markers=True, history=None, raw=None):
         result = {"path": path}
         path = str(iq_formats.iq_file_for(path) or path)
         try:
-            result["info"] = engine().iq_file_info(path)
+            result["info"] = engine().iq_file_info(path, raw=raw)
         except Exception as exc:
             result["error"] = str(exc).strip() or exc.__class__.__name__
         if "info" in result and rbw is not None and result["info"]["channels"] >= 2:
             try:
-                result["estimate"] = engine().estimate_conversion_seconds(path, rbw)
+                result["estimate"] = engine().estimate_conversion_seconds(path, rbw, raw=raw)
             except Exception:
                 pass
         if "info" in result and result["info"]["channels"] >= 2:
             try:
                 result["frequency"] = engine().frequency_overview(
-                    path, recorder_history=history, look_up_request=markers
+                    path, recorder_history=history, look_up_request=markers, raw=raw
                 )["text"]
             except Exception:
                 pass
@@ -1775,7 +1942,7 @@ class IQConverterGUI(_TkBase):
 
     def _inspect_folder(self, folder):
         """Folder input: how many recordings it holds and their total size (names and sizes only)."""
-        found = iq_formats.list_iq_files(folder)
+        found = self._folder_files(folder)
         self._sync_convert_label(len(found))
         if not found:
             self.file_info_var.set(f"No IQ recordings ({iq_formats.SUFFIXES_TEXT}) in this folder.")
@@ -1793,9 +1960,12 @@ class IQConverterGUI(_TkBase):
                 pass
         kinds = ", ".join(f"{n} {fmt}" for fmt, n in sorted(counts.items()))
         noun = "recording" if len(found) == 1 else "recordings"
+        where = " (with subfolders)" if self.recursive_var.get() else ""
+        how = "Convert makes one PNG per recording in the output folder"
+        how += ", mirroring subfolders" if self.recursive_var.get() else ""
+        how += "; recordings already converted are skipped." if self.skip_existing_var.get() else "."
         self.file_info_var.set(
-            f"Folder  ·  {len(found)} IQ {noun} ({kinds})  ·  {format_size(total)}\n"
-            "Convert makes one PNG per recording in the output folder."
+            f"Folder{where}  ·  {len(found)} IQ {noun} ({kinds})  ·  {format_size(total)}\n{how}"
         )
         self.file_info_label.configure(style="Info.TLabel")
         self.time_var.set("")
@@ -1808,15 +1978,22 @@ class IQConverterGUI(_TkBase):
             pass
 
     def choose_input(self):
-        """Browse: one recording, or a folder whose recordings are all converted."""
-        menu = tk.Menu(self, tearoff=0)
-        menu.add_command(label="Choose a recording…", command=self._choose_input_file)
-        menu.add_command(label="Choose a folder (convert all its recordings)…", command=self._choose_input_folder)
-        button = self.browse_input_btn
+        """Browse: click a recording to pick it, or press Open with nothing selected to pick the folder."""
+        if sys.platform != "win32":
+            return self._choose_input_file()
         try:
-            menu.tk_popup(button.winfo_rootx(), button.winfo_rooty() + button.winfo_height())
-        finally:
-            menu.grab_release()
+            selected = _browse_file_or_folder(self, self._input_start_dir(), iq_formats.FILE_DIALOG_TYPES)
+        except Exception:
+            return self._choose_input_file()
+        if not selected:
+            return
+        path = Path(selected)
+        if path.is_file():
+            self._set_input_file(iq_formats.iq_file_for(path) or path)
+        else:
+            folder = path if path.is_dir() else path.parent
+            if folder.is_dir():
+                self._set_input_file(folder)
 
     def _input_start_dir(self):
         initial = self._last_input_dir
@@ -1945,13 +2122,13 @@ class IQConverterGUI(_TkBase):
         raw = self.input_var.get().strip()
         input_path = Path(raw) if raw else None
         if input_path is not None and input_path.is_dir():
-            found = iq_formats.list_iq_files(input_path)
+            found = self._folder_files(input_path)
             if not found:
                 self._info("No IQ files", f"No {iq_formats.SUFFIXES_TEXT} files in:\n{input_path}")
                 return
             self._last_input_dir = str(input_path)
             self._save_settings()
-            self._start_jobs(found)
+            self._start_jobs(found, root=input_path, skip_existing=bool(self.skip_existing_var.get()))
             return
         if input_path is None or not input_path.is_file():
             self._error("Invalid input", "Choose an existing IQ recording or a folder of recordings.")
@@ -1962,9 +2139,13 @@ class IQConverterGUI(_TkBase):
             return
         input_path = Path(target)
         try:
-            info = engine().iq_file_info(str(input_path))
+            info = engine().iq_file_info(str(input_path), raw=self._raw_params())
         except Exception as exc:
             detail = str(exc).strip() or exc.__class__.__name__
+            if iq_formats.format_of(input_path) == iq_formats.FORMAT_RAW and not (
+                (self._raw_params() or iq_formats.RawParams()).sample_rate
+            ):
+                detail = "Set the raw sample rate in Settings → Raw IQ files."
             self._error("Invalid file", f"Could not read {input_path.name}:\n{detail}")
             return
         if info["channels"] < 2:
@@ -1990,7 +2171,8 @@ class IQConverterGUI(_TkBase):
             pass
         return True
 
-    def _start_jobs(self, wav_paths):
+    def _start_jobs(self, wav_paths, root=None, skip_existing=False):
+        """Convert `wav_paths`. A folder input passes its `root` (subfolders are mirrored in the output)."""
         if self._converting or self._closing:
             return
         wav_paths = [Path(p) for p in wav_paths]
@@ -2028,16 +2210,32 @@ class IQConverterGUI(_TkBase):
             )
             return
 
+        if root is not None:
+            jobs = engine().plan_batch(wav_paths, output_dir, root=root)
+        else:
+            jobs = [(p, output_dir, n) for p, n in zip(wav_paths, unique_output_names(wav_paths))]
+        skipped = 0
+        if skip_existing:
+            kept = [job for job in jobs if not engine().already_converted(job[0], job[1] / job[2])]
+            skipped = len(jobs) - len(kept)
+            jobs = kept
+        if not jobs:
+            self._append_log(f"Nothing to convert: all {skipped} recording(s) are already converted.")
+            self._info("Nothing to convert", f"All {skipped} recording(s) in this folder are already converted.")
+            return
+        wav_paths = [job[0] for job in jobs]
+        raw = self._raw_params()
+
         estimated = 0.0
         for path in wav_paths:
             try:
-                estimated += engine().estimate_conversion_seconds(str(path), rbw)
+                estimated += engine().estimate_conversion_seconds(str(path), rbw, raw=raw)
             except Exception:
                 estimated += 30.0
         estimated = max(2.0, estimated)
 
-        output_names = unique_output_names(wav_paths)
-        jobs = list(zip(wav_paths, output_names))
+        self._job_raw_params = raw
+        self._job_skipped = skipped
 
         self._job_id += 1
         job_id = self._job_id
@@ -2072,7 +2270,9 @@ class IQConverterGUI(_TkBase):
             + ("auto dB" if db_auto else "manual dB")
             + f"  ·  range markers {'on' if self._job_range_markers else 'off'}"
         )
-        renamed = [(p.name, n) for p, n in jobs if n != f"{p.stem}.png"]
+        if skipped:
+            self._append_log(f"Skipping {skipped} recording(s) already converted")
+        renamed = [(p.name, n) for p, _d, n in jobs if n != f"{p.stem}.png"]
         for src, name in renamed:
             self._append_log(f"Note: {src} has the same name as another file; saving as {name}")
         self._append_log(f"Estimated time: ~{format_duration(estimated)}")
@@ -2143,7 +2343,7 @@ class IQConverterGUI(_TkBase):
         n = len(jobs)
         mod = engine()
 
-        for i, (input_path, out_name) in enumerate(jobs):
+        for i, (input_path, job_dir, out_name) in enumerate(jobs):
             if self._closing or job_id != self._job_id:
                 return
             if cancel_event.is_set():
@@ -2164,9 +2364,10 @@ class IQConverterGUI(_TkBase):
 
             try:
                 with redirect_stdout(buffer), redirect_stderr(buffer):
+                    Path(job_dir).mkdir(parents=True, exist_ok=True)
                     result = mod.process_file(
                         str(input_path),
-                        str(output_dir),
+                        str(job_dir),
                         rbw,
                         progress_callback=cb,
                         cmap=self._job_cmap,
@@ -2178,13 +2379,14 @@ class IQConverterGUI(_TkBase):
                         output_name=out_name,
                         range_markers=self._job_range_markers,
                         recorder_history=self._job_recorder_history,
+                        raw_params=self._job_raw_params,
                     )
 
                 details = buffer.getvalue().strip()
                 if details:
                     self._safe_after(self._append_log, details)
 
-                png_path = Path(result) if result else output_dir / out_name
+                png_path = Path(result) if result else Path(job_dir) / out_name
                 if not png_path.is_file():
                     failed.append((input_path.name, f"Expected image was not found:\n{png_path}"))
                     self._safe_after(
@@ -2235,6 +2437,9 @@ class IQConverterGUI(_TkBase):
         self._schedule_inspect()
 
         timing = self._format_run_timing(elapsed, estimated)
+        skipped = getattr(self, "_job_skipped", 0)
+        if len(ok) + len(failed) > 1 or skipped:
+            self._append_log(f"Summary: {len(ok)} converted · {skipped} skipped · {len(failed)} failed")
         if ok:
             self._last_png_path = ok[-1]
             self._set_preview(ok[-1])

@@ -11,6 +11,9 @@ The Recorder is Qt; this app is Tk, so pixel sizes are expressed in points
 from __future__ import annotations
 
 import math
+import os
+import sys
+import time
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import ttk
@@ -833,100 +836,954 @@ class Tooltip:
         self._tip = tw
 
 
-class ThemeToggle(tk.Canvas):
-    """Moon in light mode (go Dark); sun in dark mode (go Light).
+# ----------------------------------------------------------------------------- header controls
+# Same design and geometry as crfs_iq_recorder/header_controls.py (Qt): a 64x36 pill with a sun on
+# the left and a moon on the right, a round knob over the active side carrying that glyph in full
+# colour, the other glyph faint in the track. Drawn with PIL at 3x and downsampled, because Tk
+# canvas primitives are not anti-aliased.
 
-    Same geometry as the Recorder's `themeToggle` button: a 36x36 bordered
-    square with a 20px glyph, hover = button_hover fill + accent border.
-    """
+SWITCH_W = 64
+SWITCH_H = 36
+SWITCH_KNOB = 28
+SWITCH_INSET = 4
+SLIDE_MS = 200
+FRAME_MS = 10
+ICON_BUTTON = 36
+CONTROL_RADIUS = 10
+_SS = 3  # supersampling factor
+
+_SWITCH_COLORS = {
+    LIGHT_MODE: {
+        "track": "#E8EDF3",
+        "border": "#CBD5E1",
+        "faint": "#94A3B8",
+        "knob": "#FFFFFF",
+        "knob_edge": "#D5DDE7",
+        "shadow": (15, 23, 42, 46),
+        "sun": "#F59E0B",
+        "moon": "#0F766E",
+    },
+    DARK_MODE: {
+        "track": "#0F1B33",
+        "border": "#334155",
+        "faint": "#64748B",
+        "knob": "#F8FAFC",
+        "knob_edge": "#CBD5E1",
+        "shadow": (0, 0, 0, 120),
+        "sun": "#F59E0B",
+        "moon": "#0D9488",
+    },
+}
+
+
+def reduced_motion() -> bool:
+    """True when animations should be skipped (Windows setting or SENSORZ_REDUCE_MOTION=1)."""
+    flag = os.environ.get("SENSORZ_REDUCE_MOTION", "").strip().lower()
+    if flag in {"1", "true", "yes", "on"}:
+        return True
+    if flag in {"0", "false", "no", "off"}:
+        return False
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+
+        enabled = ctypes.c_int(1)
+        # SPI_GETCLIENTAREAANIMATION
+        if ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(enabled), 0):
+            return not bool(enabled.value)
+    except Exception:
+        pass
+    return False
+
+
+def _hex_rgb(value: str) -> tuple[int, int, int]:
+    value = value.lstrip("#")
+    return int(value[0:2], 16), int(value[2:4], 16), int(value[4:6], 16)
+
+
+def _mix_rgb(a: str, b: str, t: float) -> tuple[int, int, int]:
+    t = max(0.0, min(1.0, t))
+    ca, cb = _hex_rgb(a), _hex_rgb(b)
+    return tuple(int(round(x + (y - x) * t)) for x, y in zip(ca, cb))  # type: ignore[return-value]
+
+
+def _glyph_layer(size, kind: str, cx: float, cy: float, glyph: float, rgb, alpha: float, k: float, *, star=True):
+    """RGBA layer with a sun / moon / gear of outer size ``glyph`` centred at (cx, cy), all in logical px."""
+    from PIL import Image, ImageDraw
+
+    mask = Image.new("L", size, 0)
+    d = ImageDraw.Draw(mask)
+    cx, cy, g = cx * k, cy * k, glyph * k
+    if kind == "sun":
+        inner, outer, width = g * 0.33, g * 0.5, max(1.4 * k, g * 0.1)
+        for index in range(8):
+            ang = math.radians(index * 45.0)
+            x1, y1 = cx + inner * math.cos(ang), cy + inner * math.sin(ang)
+            x2, y2 = cx + outer * math.cos(ang), cy + outer * math.sin(ang)
+            d.line((x1, y1, x2, y2), fill=255, width=int(round(width)))
+            r = width / 2
+            for x, y in ((x1, y1), (x2, y2)):
+                d.ellipse((x - r, y - r, x + r, y + r), fill=255)
+        r = g * 0.2
+        d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=255)
+    elif kind == "moon":
+        r = g * 0.4
+        bx, by = cx - g * 0.06, cy + g * 0.02
+        d.ellipse((bx - r, by - r, bx + r, by + r), fill=255)
+        r2 = g * 0.34
+        qx, qy = cx + g * 0.14, cy - g * 0.1
+        d.ellipse((qx - r2, qy - r2, qx + r2, qy + r2), fill=0)
+        if star:
+            sx, sy, sr = cx + g * 0.26, cy - g * 0.26, g * 0.14
+            pts = [
+                (sx + sr * math.cos(t) ** 3, sy + sr * math.sin(t) ** 3)
+                for t in (i * math.pi / 12 for i in range(24))
+            ]
+            d.polygon(pts, fill=255)
+    elif kind == "gear":
+        body = g * 0.31
+        d.ellipse((cx - body, cy - body, cx + body, cy + body), fill=255)
+        tw, th = g * 0.17, g * 0.2
+        for index in range(8):
+            ang = math.radians(index * 45.0)
+            ca, sa = math.cos(ang), math.sin(ang)
+            corners = [(-tw / 2, -(body + th)), (tw / 2, -(body + th)), (tw / 2, -body + g * 0.06), (-tw / 2, -body + g * 0.06)]
+            d.polygon([(cx + x * ca - y * sa, cy + x * sa + y * ca) for x, y in corners], fill=255)
+        h = g * 0.15
+        d.ellipse((cx - h, cy - h, cx + h, cy + h), fill=0)
+    if alpha < 1.0:
+        mask = mask.point(lambda v: int(v * alpha))
+    layer = Image.new("RGBA", size, rgb + (0,))
+    layer.putalpha(mask)
+    return layer
+
+
+def render_theme_switch(t: float, scale: float, accent: str, focus: str, *, hover=False, pressed=False, focused=False):
+    """The switch at slide position ``t`` (0 = light/sun side, 1 = dark/moon side) as an RGBA PIL image."""
+    from PIL import Image, ImageDraw, ImageFilter
+
+    t = max(0.0, min(1.0, t))
+    k = scale * _SS
+    size = (int(round(SWITCH_W * k)), int(round(SWITCH_H * k)))
+    light, dark = _SWITCH_COLORS[LIGHT_MODE], _SWITCH_COLORS[DARK_MODE]
+
+    def mix(key):
+        a, b = light[key], dark[key]
+        return _mix_rgb(a, b, t)
+
+    track, border, faint = mix("track"), mix("border"), mix("faint")
+    knob, knob_edge = mix("knob"), mix("knob_edge")
+    shadow = tuple(int(round(a + (b - a) * t)) for a, b in zip(light["shadow"], dark["shadow"]))
+    if focused:
+        border = _hex_rgb(focus)
+    elif hover or pressed:
+        border = _hex_rgb(accent)
+    bw = (2.0 if focused else 1.0) * k
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=size[1] / 2, fill=border + (255,))
+    d.rounded_rectangle(
+        (bw, bw, size[0] - 1 - bw, size[1] - 1 - bw), radius=(size[1] - 2 * bw) / 2, fill=track + (255,)
+    )
+    h = SWITCH_H / 2
+    left_x = SWITCH_INSET + SWITCH_KNOB / 2
+    right_x = SWITCH_W - SWITCH_INSET - SWITCH_KNOB / 2
+    img.alpha_composite(_glyph_layer(size, "sun", left_x, h, 15, faint, 0.75, k))
+    img.alpha_composite(_glyph_layer(size, "moon", right_x, h, 15, faint, 0.75, k, star=False))
+
+    kx = left_x + (right_x - left_x) * t
+    kd = SWITCH_KNOB + (2.0 if pressed else 0.0)
+    r = kd / 2 * k
+    cx, cy = kx * k, h * k
+    sh = Image.new("RGBA", size, shadow[:3] + (0,))
+    sd = ImageDraw.Draw(sh)
+    sd.ellipse((cx - r, cy + 1.2 * k - r, cx + r, cy + 1.2 * k + r), fill=shadow)
+    img.alpha_composite(sh.filter(ImageFilter.GaussianBlur(0.6 * k)))
+    d = ImageDraw.Draw(img)
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=knob_edge + (255,))
+    r_in = r - 1.0 * k
+    d.ellipse((cx - r_in, cy - r_in, cx + r_in, cy + r_in), fill=knob + (255,))
+    if 1.0 - t > 0.01:
+        img.alpha_composite(_glyph_layer(size, "sun", kx, h, 17, _hex_rgb(light["sun"]), 1.0 - t, k))
+    if t > 0.01:
+        img.alpha_composite(_glyph_layer(size, "moon", kx, h, 17, _hex_rgb(dark["moon"]), t, k))
+    return img.resize((int(round(SWITCH_W * scale)), int(round(SWITCH_H * scale))), Image.Resampling.LANCZOS)
+
+
+def render_icon_button(kind: str, scale: float, p: "Palette", *, hover=False, pressed=False, focused=False, enabled=True):
+    from PIL import Image, ImageDraw
+
+    k = scale * _SS
+    side = int(round(ICON_BUTTON * k))
+    img = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    if pressed:
+        face, edge = p.border, p.accent_pressed
+    elif hover:
+        face, edge = p.button_hover, p.accent
+    else:
+        face, edge = p.surface, p.border
+    if focused:
+        edge = p.focus
+    bw = (2.0 if focused else 1.0) * k
+    d = ImageDraw.Draw(img)
+    radius = CONTROL_RADIUS * k
+    d.rounded_rectangle((0, 0, side - 1, side - 1), radius=radius, fill=_hex_rgb(edge) + (255,))
+    d.rounded_rectangle((bw, bw, side - 1 - bw, side - 1 - bw), radius=radius - bw, fill=_hex_rgb(face) + (255,))
+    color = p.muted if not enabled else p.accent if (hover or pressed) else p.text
+    img.alpha_composite(_glyph_layer((side, side), kind, ICON_BUTTON / 2, ICON_BUTTON / 2, 20, _hex_rgb(color), 1.0, k))
+    out = int(round(ICON_BUTTON * scale))
+    return img.resize((out, out), Image.Resampling.LANCZOS)
+
+
+class _HeaderCanvas(tk.Canvas):
+    """Shared plumbing: one image item, hover / press / focus tracking, Return / Space activation."""
+
+    _width_px = SWITCH_W
+    _height_px = SWITCH_H
 
     def __init__(self, master, command, **kwargs):
-        scale = ui_scale(master)
-        self._side = int(round(36 * scale))
-        self._glyph = 20.0 * scale
-        kwargs.setdefault("width", self._side)
-        kwargs.setdefault("height", self._side)
-        kwargs.setdefault("highlightthickness", 1)
+        from PIL import ImageTk
+
+        self._scale = ui_scale(master)
+        kwargs.setdefault("width", int(round(self._width_px * self._scale)))
+        kwargs.setdefault("height", int(round(self._height_px * self._scale)))
+        kwargs.setdefault("highlightthickness", 0)
         kwargs.setdefault("bd", 0)
         kwargs.setdefault("cursor", "hand2")
         kwargs.setdefault("takefocus", 1)
         super().__init__(master, **kwargs)
         self._command = command
-        self._mode = LIGHT_MODE
         self._p = LIGHT
         self._hover = False
-        self.bind("<Button-1>", self._click)
-        self.bind("<Return>", self._click)
-        self.bind("<space>", self._click)
-        self.bind("<Enter>", self._enter)
-        self.bind("<Leave>", self._leave)
-        self.bind("<FocusIn>", lambda e: self._redraw())
-        self.bind("<FocusOut>", lambda e: self._redraw())
+        self._pressed = False
+        self._focused = False
+        self._photo = ImageTk.PhotoImage(
+            _blank(int(round(self._width_px * self._scale)), int(round(self._height_px * self._scale))), master=self
+        )
+        self._item = self.create_image(0, 0, image=self._photo, anchor="nw")
+        self.bind("<ButtonPress-1>", self._on_press)
+        self.bind("<ButtonRelease-1>", self._on_release)
+        self.bind("<Return>", self._activate)
+        self.bind("<KP_Enter>", self._activate)
+        self.bind("<space>", self._activate)
+        self.bind("<Enter>", lambda e: self._set(hover=True))
+        self.bind("<Leave>", lambda e: self._set(hover=False, pressed=False))
+        self.bind("<FocusIn>", lambda e: self._set(focused=True))
+        self.bind("<FocusOut>", lambda e: self._set(focused=False))
+
+    def _set(self, **changes) -> None:
+        for key, value in changes.items():
+            setattr(self, "_" + key, value)
         self._redraw()
 
-    def set_state(self, mode: str, palette: Palette) -> None:
-        self._mode = normalize_theme(mode)
-        self._p = palette
-        self._redraw()
+    def _on_press(self, _event=None):
+        self.focus_set()
+        self._set(pressed=True)
 
-    def _click(self, _event=None):
+    def _on_release(self, event):
+        was_pressed = self._pressed
+        self._set(pressed=False)
+        inside = 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height()
+        if was_pressed and inside and self._command:
+            self._command()
+
+    def _activate(self, _event=None):
         if self._command:
             self._command()
         return "break"
 
-    def _enter(self, _event=None):
-        self._hover = True
+    def _show(self, image) -> None:
+        try:
+            self._photo.paste(image)
+        except tk.TclError:
+            pass
+
+    def _redraw(self) -> None:  # pragma: no cover - overridden
+        raise NotImplementedError
+
+
+def _blank(w: int, h: int):
+    from PIL import Image
+
+    return Image.new("RGBA", (w, h), (0, 0, 0, 0))
+
+
+class ThemeSwitch(_HeaderCanvas):
+    """Sun | moon pill with a sliding knob; ``command`` asks for the other theme."""
+
+    _width_px = SWITCH_W
+    _height_px = SWITCH_H
+
+    def __init__(self, master, command, **kwargs):
+        super().__init__(master, command, **kwargs)
+        self._mode = LIGHT_MODE
+        self._t = 0.0
+        self._anim_job = None
+        self._anim_from = 0.0
+        self._anim_to = 0.0
+        self._anim_start = 0.0
+        self.bind("<Destroy>", lambda e: self._stop_anim() if e.widget is self else None, add="+")
         self._redraw()
 
-    def _leave(self, _event=None):
-        self._hover = False
+    def mode(self) -> str:
+        return self._mode
+
+    def animating(self) -> bool:
+        return self._anim_job is not None
+
+    def set_state(self, mode: str, palette: Palette, animate: bool = False) -> None:
+        """Show ``mode``. Slides only when ``animate`` (a user interaction), never at startup."""
+        mode = normalize_theme(mode)
+        changed = mode != self._mode
+        self._mode = mode
+        self._p = palette
+        try:
+            self.configure(bg=palette.surface)
+        except tk.TclError:
+            return
+        target = 1.0 if mode == DARK_MODE else 0.0
+        self._stop_anim()
+        if animate and changed and not reduced_motion() and self.winfo_ismapped():
+            self._anim_from, self._anim_to = self._t, target
+            self._anim_start = time.monotonic()
+            self._tick()
+        else:
+            self._t = target
+            self._redraw()
+
+    def _tick(self) -> None:
+        elapsed = (time.monotonic() - self._anim_start) * 1000.0
+        x = min(1.0, elapsed / SLIDE_MS)
+        eased = 4 * x**3 if x < 0.5 else 1 - ((-2 * x + 2) ** 3) / 2  # in-out cubic
+        self._t = self._anim_from + (self._anim_to - self._anim_from) * eased
         self._redraw()
+        if x >= 1.0:
+            self._anim_job = None
+            return
+        try:
+            self._anim_job = self.after(FRAME_MS, self._tick)
+        except tk.TclError:
+            self._anim_job = None
+
+    def _stop_anim(self) -> None:
+        if self._anim_job is not None:
+            try:
+                self.after_cancel(self._anim_job)
+            except tk.TclError:
+                pass
+            self._anim_job = None
 
     def _redraw(self) -> None:
         p = self._p
-        bg = p.button_hover if self._hover else p.surface
-        border = p.accent if self._hover else p.focus if self.focus_get() is self else p.border
-        self.configure(bg=bg, highlightbackground=border, highlightcolor=p.focus)
-        self.delete("all")
-        color = p.text
-        if self._mode == DARK_MODE:
-            self._draw_sun(color)
-        else:
-            self._draw_moon(color, bg)
-
-    def _draw_sun(self, color: str) -> None:
-        # Recorder _paint_theme_glyph("sun"): rays 0.30-0.44, disc 0.16 of the glyph size.
-        side = float(self.winfo_reqwidth() or self._side)
-        cx = cy = side / 2.0
-        pixel = self._glyph
-        radius = pixel * 0.16
-        inner = pixel * 0.30
-        outer = pixel * 0.44
-        width = max(1.5, pixel * 0.09)
-        for index in range(8):
-            angle = math.radians(index * 45.0)
-            self.create_line(
-                cx + inner * math.cos(angle),
-                cy + inner * math.sin(angle),
-                cx + outer * math.cos(angle),
-                cy + outer * math.sin(angle),
-                fill=color,
-                width=width,
-                capstyle=tk.ROUND,
+        try:
+            self.configure(bg=p.surface)
+        except tk.TclError:
+            return
+        self._show(
+            render_theme_switch(
+                self._t, self._scale, p.accent, p.focus, hover=self._hover, pressed=self._pressed, focused=self._focused
             )
-        self.create_oval(cx - radius, cy - radius, cx + radius, cy + radius, fill=color, outline="")
+        )
 
-    def _draw_moon(self, color: str, bg: str) -> None:
-        # Recorder _paint_theme_glyph("moon"): body 0.28 at (-0.04, 0), cut 0.24 at (+0.12, -0.06).
-        side = float(self.winfo_reqwidth() or self._side)
-        cx = cy = side / 2.0
-        pixel = self._glyph
-        radius = pixel * 0.28
-        x, y = cx - pixel * 0.04, cy
-        self.create_oval(x - radius, y - radius, x + radius, y + radius, fill=color, outline="")
-        cr = pixel * 0.24
-        x2, y2 = cx + pixel * 0.12, cy - pixel * 0.06
-        self.create_oval(x2 - cr, y2 - cr, x2 + cr, y2 + cr, fill=bg, outline="")
+
+class IconButton(_HeaderCanvas):
+    """36x36 rounded square with a vector icon (``gear``); same hover / press / focus language."""
+
+    _width_px = ICON_BUTTON
+    _height_px = ICON_BUTTON
+
+    def __init__(self, master, command, kind: str = "gear", **kwargs):
+        self._kind = kind
+        super().__init__(master, command, **kwargs)
+        self._enabled = True
+        self._redraw()
+
+    def set_palette(self, palette: Palette) -> None:
+        self._p = palette
+        self._redraw()
+
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+        self.configure(cursor="hand2" if enabled else "arrow", takefocus=1 if enabled else 0)
+        self._redraw()
+
+    def _activate(self, _event=None):
+        return super()._activate() if self._enabled else "break"
+
+    def _on_release(self, event):
+        if self._enabled:
+            super()._on_release(event)
+
+    def _redraw(self) -> None:
+        p = self._p
+        try:
+            self.configure(bg=p.surface)
+        except tk.TclError:
+            return
+        self._show(
+            render_icon_button(
+                self._kind,
+                self._scale,
+                p,
+                hover=self._hover and self._enabled,
+                pressed=self._pressed,
+                focused=self._focused,
+                enabled=self._enabled,
+            )
+        )
+
+
+# Compatibility: older code (the extractor window) still imports ThemeToggle.
+ThemeToggle = ThemeSwitch
+
+
+# ----------------------------------------------------------------------------- drop zone / segmented control
+PANEL_RADIUS = 16  # panels 14-18 px
+ZONE_H = 92
+SEG_H = 36
+SEG_W = 70
+
+
+def _mix_hex(a: str, b: str, t: float) -> str:
+    r, g, b_ = _mix_rgb(a, b, t)
+    return f"#{r:02X}{g:02X}{b_:02X}"
+
+
+def _stroke(draw, pts, width, fill=255, closed=False):
+    """Polyline with round joins and caps (PIL's own line joins are square)."""
+    seq = list(pts) + ([pts[0]] if closed else [])
+    for (x1, y1), (x2, y2) in zip(seq, seq[1:]):
+        draw.line((x1, y1, x2, y2), fill=fill, width=int(round(width)))
+    r = width / 2
+    for x, y in seq:
+        draw.ellipse((x - r, y - r, x + r, y + r), fill=fill)
+
+
+def _zone_glyph(kind: str, size, cx, cy, g, rgb, k):
+    """upload / folder / file glyph (outline style, matching the sun and gear) as an RGBA layer."""
+    from PIL import Image, ImageDraw
+
+    mask = Image.new("L", size, 0)
+    d = ImageDraw.Draw(mask)
+    cx, cy, g = cx * k, cy * k, g * k
+    w = max(1.6 * k, g * 0.09)
+    if kind == "upload":
+        top, bot = cy - g * 0.34, cy + g * 0.12
+        _stroke(d, [(cx, bot), (cx, top)], w)
+        _stroke(d, [(cx - g * 0.2, top + g * 0.2), (cx, top), (cx + g * 0.2, top + g * 0.2)], w)
+        tray = cy + g * 0.34
+        _stroke(d, [(cx - g * 0.36, cy + g * 0.12), (cx - g * 0.36, tray), (cx + g * 0.36, tray), (cx + g * 0.36, cy + g * 0.12)], w)
+    elif kind == "folder":
+        x0, x1, y0, y1 = cx - g * 0.4, cx + g * 0.4, cy - g * 0.26, cy + g * 0.3
+        pts = [(x0, y1), (x0, y0), (cx - g * 0.1, y0), (cx + g * 0.02, y0 + g * 0.12), (x1, y0 + g * 0.12), (x1, y1)]
+        _stroke(d, pts, w, closed=True)
+    else:  # file
+        x0, x1, y0, y1 = cx - g * 0.28, cx + g * 0.28, cy - g * 0.4, cy + g * 0.4
+        fold = g * 0.2
+        _stroke(d, [(x0, y0), (x1 - fold, y0), (x1, y0 + fold), (x1, y1), (x0, y1)], w, closed=True)
+        _stroke(d, [(x1 - fold, y0), (x1 - fold, y0 + fold), (x1, y0 + fold)], w)
+        _stroke(d, [(x0 + g * 0.14, cy + g * 0.02), (x1 - g * 0.14, cy + g * 0.02)], w * 0.8)
+        _stroke(d, [(x0 + g * 0.14, cy + g * 0.2), (x1 - g * 0.14, cy + g * 0.2)], w * 0.8)
+    layer = Image.new("RGBA", size, rgb + (0,))
+    layer.putalpha(mask)
+    return layer
+
+
+def _rounded_outline_points(w, h, r, step):
+    """Points along a rounded rectangle's outline, ``step`` apart (for dashing)."""
+    pts = []
+    corners = [
+        (w - r, r, -90, 0),
+        (w - r, h - r, 0, 90),
+        (r, h - r, 90, 180),
+        (r, r, 180, 270),
+    ]
+    arc_n = max(6, int(math.pi * r / 2 / step))
+    for index, (cx, cy, a0, a1) in enumerate(corners):
+        for i in range(arc_n + 1):
+            a = math.radians(a0 + (a1 - a0) * i / arc_n)
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a)))
+    pts.append(pts[0])
+    return pts
+
+
+def _dashed(draw, pts, width, dash, gap, fill):
+    r = width / 2
+    on, left = True, dash
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        length = math.hypot(x2 - x1, y2 - y1)
+        if length == 0:
+            continue
+        pos = 0.0
+        while pos < length:
+            seg = min(left, length - pos)
+            if on:
+                ax, ay = x1 + (x2 - x1) * pos / length, y1 + (y2 - y1) * pos / length
+                bx, by = x1 + (x2 - x1) * (pos + seg) / length, y1 + (y2 - y1) * (pos + seg) / length
+                draw.line((ax, ay, bx, by), fill=fill, width=int(round(width)))
+                draw.ellipse((ax - r, ay - r, ax + r, ay + r), fill=fill)
+                draw.ellipse((bx - r, by - r, bx + r, by + r), fill=fill)
+            pos += seg
+            left -= seg
+            if left <= 1e-6:
+                on = not on
+                left = dash if on else gap
+
+
+def render_drop_zone(w, h, scale, p: "Palette", *, state: str, icon: str):
+    """Panel background + border + icon disc. state: idle | hover | drag | selected | disabled | focus."""
+    from PIL import Image, ImageDraw
+
+    k = scale * _SS
+    size = (max(8, int(round(w * k))), max(8, int(round(h * k))))
+    base = _mix_hex(p.surface, p.bg, 0.55) if p.surface != p.bg else p.surface
+    if state == "drag":
+        fill, border, dashed, bw = _mix_hex(p.surface, p.accent, 0.12), p.accent, False, 2.0
+    elif state == "hover":
+        fill, border, dashed, bw = _mix_hex(p.surface, p.accent, 0.05), p.accent, True, 1.5
+    elif state == "focus":
+        fill, border, dashed, bw = base, p.focus, True, 2.0
+    elif state == "selected":
+        fill, border, dashed, bw = base, p.border, False, 1.0
+    elif state == "disabled":
+        fill, border, dashed, bw = p.bg, p.border, False, 1.0
+    else:
+        fill, border, dashed, bw = base, _mix_hex(p.border, p.muted, 0.35), True, 1.5
+    img = Image.new("RGBA", size, (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    radius = PANEL_RADIUS * k
+    d.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=_hex_rgb(fill) + (255,))
+    if dashed:
+        inset = bw * k / 2 + 0.5 * k
+        pts = _rounded_outline_points(size[0] - 2 * inset, size[1] - 2 * inset, radius - inset, k)
+        pts = [(x + inset, y + inset) for x, y in pts]
+        _dashed(d, pts, bw * k, 7 * k, 5 * k, _hex_rgb(border) + (255,))
+    else:
+        d.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, outline=_hex_rgb(border) + (255,), width=int(round(bw * k)))
+    disc = 48
+    dx, dy = 16 + disc / 2, h / 2
+    disc_fill = p.accent if state == "drag" else _mix_hex(p.surface, p.accent, 0.16)
+    r = disc / 2 * k
+    d.ellipse((dx * k - r, dy * k - r, dx * k + r, dy * k + r), fill=_hex_rgb(disc_fill) + (255,))
+    glyph_rgb = _hex_rgb("#FFFFFF" if state == "drag" else p.accent)
+    img.alpha_composite(_zone_glyph(icon, size, dx, dy, 26, glyph_rgb, k))
+    return img.resize((int(round(w * scale)), int(round(h * scale))), Image.Resampling.LANCZOS)
+
+
+def _elide_middle(text: str, font, max_px: int) -> str:
+    if max_px <= 0 or font.measure(text) <= max_px:
+        return text
+    ell = "…"
+    keep_tail = min(len(text) - 1, max(8, len(text) // 2))
+    head = len(text) - keep_tail
+    # shrink alternately until it fits
+    while head > 1 or keep_tail > 4:
+        candidate = text[:head] + ell + text[len(text) - keep_tail :]
+        if font.measure(candidate) <= max_px:
+            return candidate
+        if head > keep_tail * 0.6 and head > 1:
+            head -= 1
+        elif keep_tail > 4:
+            keep_tail -= 1
+        else:
+            head -= 1
+    return ell + text[len(text) - 4 :]
+
+
+class DropZone(tk.Canvas):
+    """Drag-and-drop target for IQ files or a folder, with a visible Browse button.
+
+    Empty: icon, "Drop IQ files or a folder here", and the formats. After a choice: the
+    path (shortened in the middle, full path in a tooltip) and a short summary line.
+    """
+
+    TITLE = "Drop IQ files or a folder here"
+
+    def __init__(self, master, browse_command, on_drop=None, *, palette_getter=current_palette, dnd_files=None, root=None):
+        from PIL import ImageTk
+        import tkinter.font as tkfont
+
+        self._scale = ui_scale(master)
+        self._palette_getter = palette_getter
+        self._browse_command = browse_command
+        self._on_drop = on_drop
+        self._h = int(round(ZONE_H * self._scale))
+        super().__init__(master, height=self._h, highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
+        self._zone_w = 600
+        self._hover = False
+        self._drag = False
+        self._focused = False
+        self._disabled = False
+        self._path = ""
+        self._kind_icon = "upload"
+        self._info = ""
+        self._info_kind = "hint"
+        self._subtitle = ""
+        self._title_font = tkfont.Font(family=FONT_UI_SEMIBOLD, size=PT_SECTION)
+        self._path_font = tkfont.Font(family=FONT_UI_SEMIBOLD, size=PT_BODY)
+        self._sub_font = tkfont.Font(family=FONT_UI, size=PT_SMALL)
+        self._photo = ImageTk.PhotoImage(_blank(8, 8), master=self)
+        self._bg_item = self.create_image(0, 0, image=self._photo, anchor="nw")
+        self._title_item = self.create_text(0, 0, anchor="w", text=self.TITLE, font=self._title_font)
+        self._sub_item = self.create_text(0, 0, anchor="nw", text="", font=self._sub_font)
+        self.browse_button = ttk.Button(self, text="Browse", style="Browse.TButton", width=9, command=self._browse)
+        self._button_window = self.create_window(0, 0, window=self.browse_button, anchor="e")
+        self._tip = Tooltip(self, "Drop IQ files or a folder here, or choose Browse.", palette_getter)
+        self._redraw_job = None
+        self.bind("<Configure>", self._on_configure, add="+")
+        self.bind("<Enter>", lambda e: self._set(_hover=True), add="+")
+        self.bind("<Leave>", lambda e: self._set(_hover=False), add="+")
+        self.bind("<FocusIn>", lambda e: self._set(_focused=True))
+        self.bind("<FocusOut>", lambda e: self._set(_focused=False))
+        self.bind("<ButtonRelease-1>", self._on_click, add="+")
+        self.bind("<Return>", lambda e: self._browse() or "break")
+        self.bind("<space>", lambda e: self._browse() or "break")
+        self.bind("<Destroy>", lambda e: self._cancel_redraw() if e.widget is self else None, add="+")
+        self._dnd_files = dnd_files
+        self._dnd_root = root
+        self._register_dnd()
+        self._redraw_now()
+
+    # ----- drag and drop -------------------------------------------------
+    def _register_dnd(self) -> None:
+        if not self._dnd_files:
+            return
+        try:
+            self.drop_target_register(self._dnd_files)
+            self.dnd_bind("<<DropEnter>>", self._dnd_enter)
+            self.dnd_bind("<<DropLeave>>", self._dnd_leave)
+            self.dnd_bind("<<Drop>>", self._dnd_drop)
+            root = self._dnd_root
+            if root is not None:
+                root.dnd_bind("<<DropEnter>>", self._dnd_enter)
+                root.dnd_bind("<<DropLeave>>", self._dnd_leave)
+        except Exception:
+            pass
+
+    def _dnd_enter(self, event=None):
+        if not self._disabled:
+            self._set(_drag=True)
+        return getattr(event, "action", "copy")
+
+    def _dnd_leave(self, event=None):
+        self._set(_drag=False)
+        return getattr(event, "action", "copy")
+
+    def _dnd_drop(self, event=None):
+        self._set(_drag=False)
+        if self._on_drop is not None and event is not None:
+            self._on_drop(event)
+        return getattr(event, "action", "copy")
+
+    # ----- public state --------------------------------------------------
+    def set_enabled(self, enabled: bool) -> None:
+        self._disabled = not enabled
+        try:
+            self.browse_button.configure(state="normal" if enabled else "disabled")
+            self.configure(cursor="hand2" if enabled else "arrow", takefocus=1 if enabled else 0)
+        except tk.TclError:
+            return
+        self._redraw()
+
+    def set_content(self, path: str, info: str, kind: str, is_dir: bool = False) -> None:
+        """``path`` empty shows the empty prompt; ``kind``: hint | info | warn."""
+        self._path = path
+        self._info = info
+        self._info_kind = kind
+        self._kind_icon = "upload" if not path else "folder" if is_dir else "file"
+        full = path if not path else (path + ("\n" + info if info else ""))
+        self._tip.text = full or "Drop IQ files or a folder here, or choose Browse."
+        self._redraw()
+
+    def set_palette(self) -> None:
+        self._redraw()
+
+    # ----- internals -----------------------------------------------------
+    def _set(self, **changes) -> None:
+        for key, value in changes.items():
+            setattr(self, key, value)
+        self._redraw()
+
+    def _browse(self):
+        if not self._disabled and self._browse_command:
+            self._browse_command()
+
+    def _on_click(self, event):
+        if self._disabled:
+            return
+        self.focus_set()
+        if 0 <= event.x < self.winfo_width() and 0 <= event.y < self.winfo_height():
+            self._browse()
+
+    def _on_configure(self, event) -> None:
+        if abs(event.width - self._zone_w) > 1:
+            self._zone_w = max(120, event.width)
+            self._redraw()
+
+    def _cancel_redraw(self) -> None:
+        if self._redraw_job is not None:
+            try:
+                self.after_cancel(self._redraw_job)
+            except tk.TclError:
+                pass
+            self._redraw_job = None
+
+    def _redraw(self) -> None:
+        if self._redraw_job is None:
+            try:
+                self._redraw_job = self.after_idle(self._redraw_now)
+            except tk.TclError:
+                pass
+
+    def _visual_state(self) -> str:
+        if self._disabled:
+            return "disabled"
+        if self._drag:
+            return "drag"
+        if self._hover:
+            return "hover"
+        if self._focused:
+            return "focus"
+        return "selected" if self._path else "idle"
+
+    def _redraw_now(self) -> None:
+        self._redraw_job = None
+        p = self._palette_getter()
+        w, h = self._zone_w, self._h
+        try:
+            self.configure(bg=p.surface)
+            from PIL import ImageTk
+
+            image = render_drop_zone(w / self._scale, h / self._scale, self._scale, p, state=self._visual_state(), icon=self._kind_icon)
+            self._photo = ImageTk.PhotoImage(image, master=self)
+            self.itemconfigure(self._bg_item, image=self._photo)
+            s = self._scale
+            text_x = int((16 + 48 + 16) * s)
+            button_w = max(self.browse_button.winfo_reqwidth(), int(80 * s))
+            right = w - int(16 * s)
+            self.coords(self._button_window, right, h // 2)
+            max_text = max(40, right - button_w - int(14 * s) - text_x)
+            fg = p.muted if self._disabled else p.text
+            if not self._path:
+                self.itemconfigure(self._title_item, text=self.TITLE, font=self._title_font, fill=fg)
+                self.coords(self._title_item, text_x, h // 2 - int(11 * s))
+                self.itemconfigure(
+                    self._sub_item,
+                    text=f"{iq_formats_text()} · or click Browse",
+                    fill=p.muted,
+                    width=max_text,
+                )
+                self.coords(self._sub_item, text_x, h // 2 + int(4 * s))
+            else:
+                shown = _elide_middle(self._path, self._path_font, max_text)
+                self.itemconfigure(self._title_item, text=shown, font=self._path_font, fill=fg)
+                self.coords(self._title_item, text_x, h // 2 - int(18 * s))
+                colour = {"warn": p.danger, "info": p.info}.get(self._info_kind, p.muted)
+                self.itemconfigure(self._sub_item, text=self._info, fill=colour, width=max_text)
+                self.coords(self._sub_item, text_x, h // 2 - int(4 * s))
+        except tk.TclError:
+            pass
+
+
+def iq_formats_text() -> str:
+    try:
+        import iq_formats
+
+        return iq_formats.FORMATS_TEXT
+    except Exception:
+        return "WAVE, XDAT, NCP, HDF5, SigMF or raw IQ"
+
+
+class InfoShim:
+    """Keeps the ``file_info_label.configure(style=...)`` call sites working: records the
+    message kind (hint | info | warn) and tells the owner to refresh the drop zone."""
+
+    _KINDS = {"Warn.TLabel": "warn", "Info.TLabel": "info"}
+
+    def __init__(self, on_change):
+        self.kind = "hint"
+        self._on_change = on_change
+
+    def configure(self, **kw) -> None:
+        style = kw.get("style")
+        if style:
+            self.kind = self._KINDS.get(style, "hint")
+        self._on_change()
+
+    config = configure
+
+class SegmentedControl(tk.Canvas):
+    """One pill with N equal segments (one selected, accent filled); a StringVar holds the value.
+
+    Keyboard: Tab focuses the control, Left / Right (or Up / Down) change the selection,
+    Home / End jump to the ends. A value matching no segment (a custom entry) selects nothing.
+    """
+
+    def __init__(self, master, options, variable: tk.StringVar, command=None, *, palette_getter=current_palette):
+        import tkinter.font as tkfont
+
+        self._scale = ui_scale(master)
+        self._segments = list(options)
+        self._var = variable
+        self._command = command
+        self._palette_getter = palette_getter
+        self._seg_w = int(round(SEG_W * self._scale))
+        self._h = int(round(SEG_H * self._scale))
+        width = self._seg_w * len(self._segments)
+        super().__init__(
+            master, width=width, height=self._h, highlightthickness=0, bd=0, cursor="hand2", takefocus=1
+        )
+        self._hover = -1
+        self._focused = False
+        self._enabled = True
+        self._font = tkfont.Font(family=FONT_UI_SEMIBOLD, size=PT_BODY)
+        from PIL import ImageTk
+
+        self._photo = ImageTk.PhotoImage(_blank(width, self._h), master=self)
+        self._bg_item = self.create_image(0, 0, image=self._photo, anchor="nw")
+        self._labels = [
+            self.create_text(self._seg_w * i + self._seg_w // 2, self._h // 2, text=label, font=self._font)
+            for i, (label, _value) in enumerate(self._segments)
+        ]
+        self._trace = self._var.trace_add("write", lambda *_: self._redraw())
+        self.bind("<Destroy>", self._on_destroy, add="+")
+        self.bind("<Motion>", self._on_motion)
+        self.bind("<Leave>", lambda e: self._set_hover(-1))
+        self.bind("<ButtonRelease-1>", self._on_click, add="+")
+        self.bind("<FocusIn>", lambda e: self._set_focus(True))
+        self.bind("<FocusOut>", lambda e: self._set_focus(False))
+        for key, step in (("<Left>", -1), ("<Up>", -1), ("<Right>", 1), ("<Down>", 1)):
+            self.bind(key, lambda e, s=step: self._step(s))
+        self.bind("<Home>", lambda e: self._select(0))
+        self.bind("<End>", lambda e: self._select(len(self._segments) - 1))
+        self._redraw()
+
+    # ----- state ---------------------------------------------------------
+    def selected_index(self) -> int:
+        current = self._var.get().strip()
+        for index, (_label, value) in enumerate(self._segments):
+            if current == value:
+                return index
+            try:
+                if float(current) == float(value):
+                    return index
+            except ValueError:
+                continue
+        return -1
+
+    def configure(self, cnf=None, **kw):  # noqa: D401 - Tk-style, so busy-state loops can treat it like a button
+        if "state" in kw:
+            self._enabled = str(kw.pop("state")) != "disabled"
+            super().configure(cursor="hand2" if self._enabled else "arrow", takefocus=1 if self._enabled else 0)
+            self._redraw()
+        if cnf or kw:
+            return super().configure(cnf, **kw)
+        return None
+
+    config = configure
+
+    def _select(self, index: int):
+        if not self._enabled or not 0 <= index < len(self._segments):
+            return "break"
+        self._var.set(self._segments[index][1])
+        if self._command:
+            self._command(self._segments[index][1])
+        return "break"
+
+    def _step(self, delta: int):
+        current = self.selected_index()
+        if current < 0:
+            return self._select(0 if delta > 0 else len(self._segments) - 1)
+        return self._select(max(0, min(len(self._segments) - 1, current + delta)))
+
+    def _index_at(self, x: int) -> int:
+        return x // self._seg_w if 0 <= x < self._seg_w * len(self._segments) else -1
+
+    def _on_motion(self, event) -> None:
+        self._set_hover(self._index_at(event.x))
+
+    def _set_hover(self, index: int) -> None:
+        if index != self._hover:
+            self._hover = index
+            self._redraw()
+
+    def _set_focus(self, focused: bool) -> None:
+        self._focused = focused
+        self._redraw()
+
+    def _on_click(self, event) -> None:
+        if not self._enabled:
+            return
+        self.focus_set()
+        index = self._index_at(event.x)
+        if index >= 0 and 0 <= event.y < self._h:
+            self._select(index)
+
+    def set_palette(self) -> None:
+        self._redraw()
+
+    def _on_destroy(self, event) -> None:
+        if event.widget is self:
+            try:
+                self._var.trace_remove("write", self._trace)
+            except (tk.TclError, ValueError):
+                pass
+            self._enabled = False
+            self._dead = True
+
+    def _redraw(self) -> None:
+        from PIL import Image, ImageDraw, ImageTk
+
+        if getattr(self, "_dead", False):
+            return
+        p = self._palette_getter()
+        try:
+            self.configure(bg=p.surface)
+        except tk.TclError:
+            return
+        k = self._scale * _SS
+        n = len(self._segments)
+        size = (int(round(self._seg_w * n / self._scale * k)), int(round(self._h / self._scale * k)))
+        img = Image.new("RGBA", size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(img)
+        border = p.focus if self._focused else p.border
+        bw = (2.0 if self._focused else 1.0) * k
+        radius = CONTROL_RADIUS * k
+        track = p.bg if self._enabled else _mix_hex(p.bg, p.surface, 0.5)
+        d.rounded_rectangle((0, 0, size[0] - 1, size[1] - 1), radius=radius, fill=_hex_rgb(border) + (255,))
+        d.rounded_rectangle(
+            (bw, bw, size[0] - 1 - bw, size[1] - 1 - bw), radius=radius - bw, fill=_hex_rgb(track) + (255,)
+        )
+        selected = self.selected_index()
+        seg = size[0] / n
+        inset = 3 * k
+        for index in range(n):
+            x0, x1 = seg * index + inset, seg * (index + 1) - inset
+            y0, y1 = inset, size[1] - 1 - inset
+            if index == selected:
+                fill = p.accent_hover if self._hover == index and self._enabled else p.accent
+                if not self._enabled:
+                    fill = p.primary_disabled_bg
+                d.rounded_rectangle((x0, y0, x1, y1), radius=radius - inset, fill=_hex_rgb(fill) + (255,))
+            elif self._hover == index and self._enabled:
+                d.rounded_rectangle((x0, y0, x1, y1), radius=radius - inset, fill=_hex_rgb(p.button_hover) + (255,))
+        out = (self._seg_w * n, self._h)
+        self._photo = ImageTk.PhotoImage(img.resize(out, Image.Resampling.LANCZOS), master=self)
+        try:
+            self.itemconfigure(self._bg_item, image=self._photo)
+            for index, item in enumerate(self._labels):
+                if not self._enabled:
+                    color = p.primary_disabled_fg if index == selected else p.muted
+                elif index == selected:
+                    color = "#FFFFFF"
+                elif self._hover == index:
+                    color = p.accent
+                else:
+                    color = p.text
+                self.itemconfigure(item, fill=color)
+        except tk.TclError:
+            pass
 
 
 class PrimaryButton(tk.Button):

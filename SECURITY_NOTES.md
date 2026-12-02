@@ -1,7 +1,7 @@
 # Security notes - IQ Spectrogram Converter
 
 Why Windows warns when the EXE is opened, what was checked, what was changed,
-and what is still needed. Written for release 1.4.0; hash and version updated for 1.9.0 (2 December 2026; still unsigned - no certificate on the build PC).
+and what is still needed. Written for release 1.4.0; hash and version updated for 1.10.0 (2 December 2026; still unsigned - no certificate on the build PC).
 
 ## Why Windows shows a warning
 
@@ -135,15 +135,19 @@ Use these details for the current build:
 | --- | --- |
 | Product name | IQ Spectrogram Converter |
 | Publisher / company | Sensorz |
-| Version | 1.9.0 |
+| Version | 1.10.0 |
 | File name | IQ_Spectrogram_Converter.exe |
-| Size | 83,164,745 bytes (79 MB) |
-| SHA-256 | FB24D0607B566189E36B13B5EC664FEBE8725A356C96CEFBB58D0E0F7FCC6C37 |
+| Size | 83,209,726 bytes (79 MB) |
+| SHA-256 | 531870EA81B5EC6488C4106C77A23E24E14B66FBB1BCF77505112F738E0AAB99 |
 | Build tool | PyInstaller 6.22.0, Python 3.13.14, one-file, windowed, no UPX |
-| What it does | Reads an IQ recording (WAVE, XDAT, NCP or HDF5), computes an STFT, writes a PNG spectrogram. Reads (never writes) the IQ Recorder's manifest and history files to label the requested frequency range. With automatic updates on (off by default), it reads this repository's public release list from api.github.com once a day and downloads signed releases from github.com; otherwise no network access. No installer, no registry changes. Settings are stored in a JSON file next to the EXE; a matplotlib cache and the update files under %LOCALAPPDATA%\IQ Spectrogram Converter. |
+| What it does | Reads an IQ recording (WAVE, XDAT, NCP, HDF5, SigMF or raw IQ), computes an STFT, writes a PNG spectrogram. Reads (never writes) the IQ Recorder's manifest and history files to label the requested frequency range. With automatic updates on (off by default), it reads this repository's public release list from api.github.com once a day and downloads signed releases from github.com; otherwise no network access. No installer, no registry changes. Settings are stored in a JSON file next to the EXE; a matplotlib cache and the update files under %LOCALAPPDATA%\IQ Spectrogram Converter. |
 
 Recompute the hash after every rebuild (`Get-FileHash dist\IQ_Spectrogram_Converter.exe -Algorithm SHA256`);
 a new build is a new file to SmartScreen.
+
+CRFS IQ Recorder 1.21.0 (same release process, also unsigned): `CRFS_IQ_Recorder.exe` SHA-256
+9A795397AD72BE24BA2D57C2050906A54A6BC6A72CD1F55D5F1B0130A74AAFCC, `CRFS_IQ_Recorder_Setup.exe` SHA-256
+5AB7FFEE7339E1B44E7638C05DA263DC4CF8ABEA18D9B6004925DD8CF59E79C1.
 
 ## What stays out of Git
 

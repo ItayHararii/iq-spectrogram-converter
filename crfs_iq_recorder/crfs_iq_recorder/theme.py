@@ -363,7 +363,7 @@ QPushButton#chip {{
 }}
 QPushButton#chip:hover {{ border-color: {p.accent}; color: {p.accent}; background: transparent; }}
 QPushButton#chip:pressed {{ background: {p.button_hover}; }}
-QFrame#timeChip {{ background: {p.surface}; border: 1px solid {p.border}; border-radius: 8px; }}
+QFrame#timeChip {{ background: {p.surface}; border: 1px solid {p.border}; border-radius: 10px; }}
 QFrame#timeChip:hover {{ border-color: {p.accent}; }}
 QFrame#timeChip:disabled {{ background: {p.bg}; }}
 QPushButton#chipText {{
@@ -578,13 +578,13 @@ QLabel#previewFile {{
 QFrame#toolbar, QFrame#previewPane {{
     background: {p.surface};
     border: 1px solid {p.border};
-    border-radius: 12px;
+    border-radius: 14px;
 }}
 QLabel#previewImage {{
     background: {p.surface};
     color: {p.muted};
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
 }}
 QLabel#previewReadout {{
     color: {p.text};
@@ -615,7 +615,7 @@ QProgressBar#thin::chunk {{
 QFrame#card, QFrame#headerBar, QFrame#sensorStrip {{
     background: {p.surface};
     border: 1px solid {p.border};
-    border-radius: 12px;
+    border-radius: 16px;
 }}
 QFrame#headerBar {{
     border-radius: 0;
@@ -637,7 +637,7 @@ QLabel#reasonText {{
 QFrame#resultCard {{
     background: {mix(p.surface, p.bg, 0.5)};
     border: 1px solid {p.border};
-    border-radius: 10px;
+    border-radius: 14px;
 }}
 QLabel#resultHeading {{
     color: {p.muted};
@@ -695,7 +695,7 @@ QFrame#notice QLabel {{
 QFrame#inputWrap {{
     background: {p.surface};
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
     min-height: {CONTROL_H}px;
     max-height: {CONTROL_H}px;
 }}
@@ -706,7 +706,7 @@ QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox {{
     background: {p.surface};
     color: {p.text};
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 0 10px;
     min-height: {_INNER_H}px;
     max-height: {_INNER_H}px;
@@ -717,7 +717,7 @@ QPlainTextEdit {{
     background: {p.surface};
     color: {p.text};
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 6px 8px;
     selection-background-color: {p.accent};
     selection-color: #FFFFFF;
@@ -886,7 +886,7 @@ QPushButton {{
     background: {p.surface};
     color: {p.text};
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 0 14px;
     min-height: {_INNER_H}px;
     max-height: {_INNER_H}px;
@@ -975,29 +975,12 @@ QPushButton#sectionToggle:pressed {{ background: {p.border}; }}
 QPushButton#iconBtn {{
     background: transparent;
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
     padding: 0;
     min-width: {_INNER_H}px;
     max-width: {_INNER_H}px;
 }}
 QPushButton#iconBtn:hover {{ background: {p.button_hover}; }}
-QPushButton#themeToggle {{
-    background: transparent;
-    border: 1px solid {p.border};
-    border-radius: 8px;
-    padding: 0px;
-    min-width: {_INNER_H}px;
-    max-width: {_INNER_H}px;
-    min-height: {_INNER_H}px;
-    max-height: {_INNER_H}px;
-}}
-QPushButton#themeToggle:hover {{
-    background: {p.button_hover};
-    border-color: {p.accent};
-}}
-QPushButton#themeToggle:pressed {{
-    background: {p.border};
-}}
 QDialogButtonBox QPushButton {{
     min-width: 88px;
 }}
@@ -1005,7 +988,7 @@ QPlainTextEdit#log, QPlainTextEdit#log:read-only {{
     background: {p.log_bg};
     color: {p.log_text};
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
     font-family: "Cascadia Mono", Consolas, "Courier New", monospace;
     font-size: 12px;
     padding: 8px;
@@ -1038,7 +1021,7 @@ QTableWidget, QTreeWidget {{
     color: {p.text};
     gridline-color: {p.border};
     border: 1px solid {p.border};
-    border-radius: 8px;
+    border-radius: 10px;
     selection-background-color: {p.accent};
     selection-color: #FFFFFF;
 }}

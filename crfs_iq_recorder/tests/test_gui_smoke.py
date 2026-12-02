@@ -1341,17 +1341,73 @@ def test_theme_toggle_persists(qapp, tmp_path, monkeypatch):
         assert current_mode() == LIGHT_MODE
         window._toggle_theme()
         assert current_mode() == DARK_MODE
-        assert window.theme_btn.text() == ""
+        assert window.theme_btn.mode() == DARK_MODE
         assert window.theme_btn.toolTip() == "Switch to Light Mode"
-        assert not window.theme_btn.icon().isNull()
         saved = settings_path().read_text(encoding="utf-8")
         assert '"ui_theme": "dark"' in saved
         window._toggle_theme()
         assert current_mode() == LIGHT_MODE
+        assert window.theme_btn.mode() == LIGHT_MODE
         assert window.theme_btn.toolTip() == "Switch to Dark Mode"
     finally:
         from crfs_iq_recorder.gui import configure_appearance
 
+        configure_appearance(qapp, LIGHT_MODE)
+        window.close()
+
+
+def test_header_controls_order_and_theme_switch_motion(qapp, monkeypatch):
+    import time
+
+    from PySide6.QtCore import Qt
+
+    from crfs_iq_recorder.gui import MainWindow, configure_appearance
+    from crfs_iq_recorder.header_controls import SLIDE_MS, ThemeSwitch
+    from crfs_iq_recorder.theme import DARK_MODE, LIGHT_MODE
+
+    monkeypatch.setenv("SENSORZ_REDUCE_MOTION", "0")
+    window = MainWindow(demo=True)
+    try:
+        window.show()
+        qapp.processEvents()
+        # Right to left: Settings gear, Light/Dark switch, then the other header buttons.
+        assert window.settings_btn.geometry().right() > window.theme_btn.geometry().right()
+        assert window.theme_btn.geometry().right() < window.settings_btn.geometry().left()
+        assert window.theme_btn.geometry().left() > window.sftp_btn.geometry().right()
+        assert window.theme_btn.height() == window.settings_btn.height() == 36
+        assert window.theme_btn.width() == 64
+        assert window.theme_btn.focusPolicy() == Qt.FocusPolicy.StrongFocus
+        assert window.theme_btn.mode() == LIGHT_MODE and window.theme_btn.progress() == 0.0
+
+        window.activity_btn.click()  # state unrelated to the theme must survive a switch
+        collapsed = window._log_collapsed
+        window._toggle_theme()
+        assert window.theme_btn.mode() == DARK_MODE
+        assert window.theme_btn.animating(), "a user switch slides the knob"
+        started = time.monotonic()
+        while window.theme_btn.animating() and time.monotonic() - started < 1.0:
+            qapp.processEvents()
+        assert window.theme_btn.progress() == 1.0
+        assert (time.monotonic() - started) * 1000 < SLIDE_MS * 2 + 200
+        assert window._log_collapsed == collapsed
+
+        # Keyboard: Space and Enter both activate the focused switch.
+        window.theme_btn.setFocus()
+        clicks = []
+        window.theme_btn.clicked.connect(lambda: clicks.append(1))
+        from PySide6.QtTest import QTest
+
+        QTest.keyClick(window.theme_btn, Qt.Key.Key_Space)
+        QTest.keyClick(window.theme_btn, Qt.Key.Key_Return)
+        assert len(clicks) == 2
+
+        # Reduced motion snaps; set_mode without animate never animates.
+        monkeypatch.setenv("SENSORZ_REDUCE_MOTION", "1")
+        window._toggle_theme()
+        assert not window.theme_btn.animating() and window.theme_btn.progress() == 0.0
+        fresh = ThemeSwitch(DARK_MODE)
+        assert fresh.progress() == 1.0 and not fresh.animating(), "built in its final state: no flash"
+    finally:
         configure_appearance(qapp, LIGHT_MODE)
         window.close()
 

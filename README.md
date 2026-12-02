@@ -1,8 +1,10 @@
 # IQ Spectrogram Converter
 
-Turns IQ recordings from any sensor into spectrum and spectrogram PNGs. Same Sensorz look as the IQ Recorder (light and dark theme, status bar). Current version: 1.9.0.
+Turns IQ recordings from any sensor into spectrum and spectrogram PNGs. Same Sensorz look as the IQ Recorder (light and dark theme, status bar). Current version: 1.10.0.
 
-**Using it (1.9.0):** drop an IQ recording or a folder of recordings onto the window, or use **Browse** to choose a recording or a folder. A folder converts every recording in it, one PNG each (the button says *Convert 12 recordings*). **⚙ Settings**, top right next to the theme toggle, holds the display options (colormap, frequency smoothing, dB scale, range markers, open when done, recorder history) and **Updates**.
+**New in 1.10.0:** SigMF (`.sigmf-meta` / `.sigmf-data`) and raw IQ files (`.cfile`, `.cf32`, `.cs16`, `.cs8`, `.cu8`, ...). Raw files have no header: enter the sample rate, sample type and optional centre in **Settings → Raw IQ files**. **Settings → Folders**: *Include subfolders* (the output mirrors the subfolders) and *Skip recordings already converted*. Refreshed look: theme switch, settings gear, drop zone and RBW presets as one segmented control. CLI: `--recursive --skip-existing --raw-rate --raw-type --raw-centre-mhz`.
+
+**Using it (since 1.9.0):** drop an IQ recording or a folder of recordings onto the window, or use **Browse** to choose a recording or a folder. A folder converts every recording in it, one PNG each (the button says *Convert 12 recordings*). **⚙ Settings**, top right next to the theme toggle, holds the display options (colormap, frequency smoothing, dB scale, range markers, open when done, recorder history) and **Updates**.
 
 **Automatic updates (since 1.8.0):** Settings → Updates shows the installed version, an **Automatic updates** switch (off until turned on, remembered) and **Check for updates**; **Restart and update** appears in the header when a new version is ready. With the switch on, the app checks its signed GitHub releases shortly after start and once a day, downloads a new version in the background and installs it when the app is closed (never during a conversion); if the new version does not start, the previous EXE is put back. Details, the release steps and the signing key: [UPDATES.md](UPDATES.md). Only one copy of the app runs at a time per user.
 

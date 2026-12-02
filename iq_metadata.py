@@ -133,6 +133,8 @@ class FileMeta:
     data_type: str = ""
     receiver: str = ""
     problem: str = ""
+    # Where the centre comes from, as shown on the plot: the file itself, or values typed in (raw IQ).
+    origin: str = "file metadata"
 
     @property
     def centre_verified(self):
@@ -152,6 +154,7 @@ class FileMeta:
             "data_type": self.data_type,
             "receiver": self.receiver,
             "problem": self.problem,
+            "origin": self.origin,
             "centre_verified": self.centre_verified,
         }
 
