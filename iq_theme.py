@@ -1421,9 +1421,41 @@ def copy_to_clipboard(widget: tk.Misc, text: str) -> None:
         pass
 
 
+class CopiedToast:
+    """Tiny "Copied" label at a screen point; owned by the app window, never topmost."""
+
+    def __init__(self, widget: tk.Widget, x_root: int, y_root: int, palette_getter=current_palette,
+                 text: str = "Copied", duration_ms: int = 900):
+        p = palette_getter()
+        owner = widget.winfo_toplevel()
+        tw = tk.Toplevel(owner)
+        tw.withdraw()
+        tw.wm_overrideredirect(True)
+        try:
+            tw.transient(owner)
+        except tk.TclError:
+            pass
+        tk.Label(
+            tw, text=text, bg=p.surface, fg=p.muted,
+            font=(FONT_UI, 8), padx=6, pady=1, bd=0, highlightthickness=1,
+            highlightbackground=p.border, highlightcolor=p.border,
+        ).pack()
+        tw.geometry(f"+{x_root + 8}+{y_root - 22}")
+        tw.deiconify()
+        _keep_above_owner(tw, owner)
+        self.window = tw
+        tw.after(duration_ms, self.close)
+
+    def close(self) -> None:
+        try:
+            self.window.destroy()
+        except tk.TclError:
+            pass
+
+
 def make_text_copyable(text: tk.Text, palette_getter=current_palette) -> None:
-    """Read-only Text (state disabled) stays selectable: Ctrl+C, Ctrl+A and a right-click
-    menu with Copy, Copy all and Select all."""
+    """Read-only Text (state disabled) stays selectable: Ctrl+C copies the selection
+    (or everything), Ctrl+A selects all."""
 
     def selected() -> str:
         try:
@@ -1444,35 +1476,19 @@ def make_text_copyable(text: tk.Text, palette_getter=current_palette) -> None:
         text.tag_add("sel", "1.0", "end-1c")
         return "break"
 
-    def menu(event):
-        p = palette_getter()
-        popup = tk.Menu(
-            text, tearoff=0, bg=p.surface, fg=p.text, activebackground=p.accent, activeforeground="#FFFFFF"
-        )
-        popup.add_command(label="Copy", command=copy, state="normal" if selected() else "disabled")
-        popup.add_command(label="Copy all", command=lambda: copy_to_clipboard(text, everything()))
-        popup.add_separator()
-        popup.add_command(label="Select all", command=select_all)
-        try:
-            popup.tk_popup(event.x_root, event.y_root)
-        finally:
-            popup.grab_release()
-        return "break"
-
     text.bind("<Button-1>", lambda e: text.focus_set(), add="+")
     for seq in ("<Control-c>", "<Control-C>", "<Control-Insert>"):
         text.bind(seq, copy)
     for seq in ("<Control-a>", "<Control-A>"):
         text.bind(seq, select_all)
-    text.bind("<Button-3>", menu)
     text.copy_selection = copy
     text.select_everything = select_all
     text.copy_all = lambda: copy_to_clipboard(text, everything())
 
 
 class SelectableMessage(tk.Text):
-    """A borderless read-only Text that looks like a label but can be selected and copied.
-    Wraps to its width and grows to fit (up to ``max_lines``)."""
+    """A borderless read-only Text that looks like a label; a left click copies the whole
+    message and shows a small "Copied" toast. Wraps to its width and grows to fit (up to ``max_lines``)."""
 
     def __init__(self, master, *, font, max_lines: int = 6, palette_getter=current_palette, bg=None):
         super().__init__(
@@ -1485,16 +1501,21 @@ class SelectableMessage(tk.Text):
             pady=0,
             font=font,
             highlightthickness=0,
-            cursor="xterm",
+            cursor="hand2",
             takefocus=0,
             state="disabled",
-            exportselection=True,
+            exportselection=False,
         )
         self._max_lines = max_lines
         self._palette_getter = palette_getter
         self._bg = bg
         self._kind = "hint"
-        make_text_copyable(self, palette_getter)
+        self.toast: CopiedToast | None = None
+        self.bind("<Button-1>", self._click_copy)
+        for seq in ("<B1-Motion>", "<Double-Button-1>", "<Triple-Button-1>", "<Shift-Button-1>"):
+            self.bind(seq, lambda e: "break")
+        for seq in ("<Control-c>", "<Control-C>", "<Control-Insert>"):
+            self.bind(seq, lambda e: (copy_to_clipboard(self, self.message()), "break")[1])
         self.bind("<Configure>", lambda e: self._fit(), add="+")
         self.set_palette()
 
@@ -1509,6 +1530,18 @@ class SelectableMessage(tk.Text):
 
     def message(self) -> str:
         return self.get("1.0", "end-1c")
+
+    def _click_copy(self, event) -> str:
+        message = self.message().strip()
+        if message:
+            copy_to_clipboard(self, message)
+            if self.toast is not None:
+                self.toast.close()
+            try:
+                self.toast = CopiedToast(self, event.x_root, event.y_root, self._palette_getter)
+            except tk.TclError:
+                self.toast = None
+        return "break"
 
     def set_palette(self, bg: str | None = None) -> None:
         if bg is not None:
@@ -2093,13 +2126,6 @@ class ThemedDialog(tk.Toplevel):
                 )
             btn.pack(side="right", padx=(int(8 * s), 0))
             self._buttons.append(btn)
-        self.copy_text = f"{title}\n{message}"
-        self.copy_button = ttk.Button(row, text="Copy", style="Secondary.TButton", command=self._copy)
-        self.copy_button.pack(side="left")
-        Tooltip(self.copy_button, "Copy the title and message", palette_getter)
-        self.bind("<Control-c>", self._copy)
-        self.bind("<Control-C>", self._copy)
-
         self.bind("<Return>", lambda e: self._choose(buttons[-1]))
         self.bind("<KP_Enter>", lambda e: self._choose(buttons[-1]))
         self.bind("<Escape>", lambda e: self._choose(self._cancel_label))
@@ -2129,15 +2155,6 @@ class ThemedDialog(tk.Toplevel):
         x = min(max(left, px_ + (pw - w) // 2), left + aw - w)
         y = min(max(top_, py_ + (ph - h) // 2), top_ + ah - h)
         self.geometry(f"+{x}+{y}")
-
-    def _copy(self, _event=None):
-        copy_to_clipboard(self, self.copy_text)
-        try:
-            self.copy_button.configure(text="Copied")
-            self.after(1200, lambda: self.copy_button.winfo_exists() and self.copy_button.configure(text="Copy"))
-        except tk.TclError:
-            pass
-        return "break"
 
     def _choose(self, label: str) -> None:
         self.result = label

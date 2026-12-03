@@ -179,7 +179,8 @@ def test_raw_file_without_rate_says_where_to_set_it(app, tmp_path, monkeypatch):
     monkeypatch.setattr(app, "_error", lambda title, msg: errors.append(msg))
     app.input_var.set(str(raw_file))
     app.start_conversion()
-    assert errors and "Set the raw sample rate in Settings" in errors[0]
+    assert not errors and "Set the raw sample rate in Settings" in app.file_info_var.get()
+    assert app._status_kind == "bad"
 
 
 def test_folder_options_recurse_mirror_and_skip(app, tmp_path, monkeypatch):
@@ -190,8 +191,8 @@ def test_folder_options_recurse_mirror_and_skip(app, tmp_path, monkeypatch):
     (folder / "a.wav").write_bytes(b"x" * 100)
     (folder / "sub" / "b.wav").write_bytes(b"x" * 100)
     out = tmp_path / "out"
-    (out / "sub").mkdir(parents=True)
-    done = out / "sub" / "b.png"
+    (out / "in").mkdir(parents=True)
+    done = out / "in" / "sub - b.png"
     done.write_bytes(b"png")
     os.utime(done, (time.time() + 60, time.time() + 60))
     app.output_var.set(str(out))
@@ -215,13 +216,67 @@ def test_folder_options_recurse_mirror_and_skip(app, tmp_path, monkeypatch):
     monkeypatch.setattr(app, "_schedule_timer", lambda: None)
     app.start_conversion()
     jobs = captured["jobs"]
-    assert [(p.name, Path(d), n) for p, d, n in jobs] == [("a.wav", out, "a.png")]
+    assert [(p.name, Path(d), n) for p, d, n in jobs] == [("a.wav", out / "in", "a.png")]
     assert app._job_skipped == 1
     app._converting = False
     app._set_busy(False)
     app.recursive_var.set(False)
     app.skip_existing_var.set(False)
     app._save_settings()
+
+
+def test_batch_goes_to_one_run_folder_and_opens_the_first_png(app, tmp_path, monkeypatch):
+    import iq_gui
+
+    src = tmp_path / "drop"
+    src.mkdir()
+    files = [src / n for n in ("rec10.wav", "rec2.wav", "rec1.wav")]
+    for f in files:
+        f.write_bytes(b"x" * 100)
+    out = tmp_path / "out"
+    app.output_var.set(str(out))
+    app.open_when_done_var.set(True)
+    app.skip_existing_var.set(False)
+    captured = {}
+
+    class NoThread:
+        def __init__(self, target, args, daemon):
+            captured["jobs"] = args[0]
+
+        def start(self):
+            pass
+
+    opened = []
+    monkeypatch.setattr(iq_gui.threading, "Thread", NoThread)
+    monkeypatch.setattr(app, "_schedule_timer", lambda: None)
+    monkeypatch.setattr(app, "_set_preview", lambda path: None)
+    monkeypatch.setattr(app, "_open_image", lambda path: opened.append(Path(path)))
+
+    def run():
+        app._start_jobs(files)
+        jobs = captured["jobs"]
+        pngs = []
+        for _p, d, n in jobs:
+            Path(d).mkdir(parents=True, exist_ok=True)
+            (Path(d) / n).write_bytes(b"png")
+            pngs.append(Path(d) / n)
+        app._conversion_finished(pngs, [], False)
+        return jobs, pngs
+
+    jobs, pngs = run()
+    run_dir = Path(jobs[0][1])
+    assert run_dir.parent == out and run_dir.name.startswith("Batch ")
+    assert {Path(d) for _p, d, _n in jobs} == {run_dir}
+    assert [n for _p, _d, n in jobs] == ["rec1.png", "rec2.png", "rec10.png"]
+    assert opened == [run_dir / "rec1.png"]
+    assert f"Run folder: {run_dir}" in app.log.get("1.0", "end")
+    assert app._last_run_dir == run_dir
+
+    opened.clear()
+    jobs2, _ = run()
+    assert Path(jobs2[0][1]) == run_dir.with_name(f"{run_dir.name} (2)"), "a second run never mixes with the first"
+    assert len(opened) == 1
+    app._set_busy(False)
 
 
 def test_one_browse_picks_a_file_or_the_folder(app, tmp_path, monkeypatch):
@@ -311,7 +366,7 @@ def test_drop_zone_shows_prompt_then_short_summary_and_full_path_tooltip(app, tm
     app.input_var.set("")
 
 
-def test_file_error_text_is_selectable_and_copies_the_full_message(app, tmp_path):
+def test_click_on_file_error_copies_the_full_message_with_a_small_toast(app, tmp_path, monkeypatch):
     h5py = pytest.importorskip("h5py")
     path = tmp_path / "spectrum.hdf5"
     with h5py.File(path, "w") as fh:
@@ -328,37 +383,32 @@ def test_file_error_text_is_selectable_and_copies_the_full_message(app, tmp_path
     import iq_theme
 
     assert str(text.cget("fg")).lower() == iq_theme.current_palette().danger.lower()
-    assert text.bind("<Control-a>") and text.bind("<Control-c>") and text.bind("<Button-3>")
-    text.select_everything()
-    assert text.get("sel.first", "sel.last") == message
-    text.tag_remove("sel", "1.0", "end")
-    text.tag_add("sel", "1.0", "1.14")
-    text.copy_selection()
-    assert app.clipboard_get() == "Could not read"
-    text.tag_remove("sel", "1.0", "end")
-    text.copy_selection()
+    assert not text.bind("<Button-3>") and str(text.cget("cursor")) == "hand2"
+    import tkinter as tk
+    from types import SimpleNamespace
+
+    app.clipboard_clear()
+    x, y = app.winfo_rootx() + 40, app.winfo_rooty() + 40
+    assert text._click_copy(SimpleNamespace(x_root=x, y_root=y)) == "break"
     assert app.clipboard_get() == message
-    assert "Level_RMS" in app.log.get("1.0", "end")
-    app.log.tag_add("sel", "1.0", "end-1c")
-    app.log.copy_selection()
-    assert "Level_RMS" in app.clipboard_get()
+    assert not text.tag_ranges("sel"), "a click copies, it does not start a selection"
+    toast = text.toast.window
+    assert toast.winfo_exists() and toast.wm_overrideredirect()
+    assert not toast.wm_attributes("-topmost")
+    assert toast.winfo_toplevel() is toast and toast.master is app
+    _pump(app, 1.3)
+    assert not toast.winfo_exists(), "the toast closes by itself"
+
+    opened = []
+    monkeypatch.setattr(iq_theme.ThemedDialog, "__init__", lambda self, *a, **k: opened.append(a))
+    before = {str(w) for w in app.winfo_children() if isinstance(w, tk.Toplevel)}
+    app.start_conversion()
+    after = {str(w) for w in app.winfo_children() if isinstance(w, tk.Toplevel)}
+    assert not opened and after == before and not app._converting
+    assert app._status_kind == "bad" and app.status_var.get() == "Invalid file"
+    assert "Could not read" in app.file_info_var.get()
+    assert "Not started: Could not read" in app.log.get("1.0", "end")
     app.input_var.set("")
-
-
-def test_themed_dialog_copy_button_copies_title_and_message(app, monkeypatch):
-    import iq_theme
-
-    monkeypatch.setattr(iq_theme.ThemedDialog, "deiconify", lambda self: None)
-    dialog = iq_theme.ThemedDialog(app, "Conversion failed", "rec.hdf5: no I/Q samples.", kind="error")
-    try:
-        assert dialog.copy_button.cget("text") == "Copy"
-        dialog.copy_button.invoke()
-        assert app.clipboard_get() == "Conversion failed\nrec.hdf5: no I/Q samples."
-        app.clipboard_clear()
-        dialog._copy()
-        assert app.clipboard_get() == "Conversion failed\nrec.hdf5: no I/Q samples."
-    finally:
-        dialog._choose("OK")
 
 
 def test_theme_switch_slides_only_on_a_user_toggle_and_keeps_state(app, monkeypatch):

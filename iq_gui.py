@@ -83,7 +83,7 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.10.2"
+__version__ = "1.10.3"
 # Converts IQ recordings from any sensor that writes these formats (same Sensorz look as the IQ Recorder).
 APP_NAME = "IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
@@ -1267,6 +1267,13 @@ class IQConverterGUI(_TkBase):
     def _error(self, title, message):
         show_error(self, title, message)
 
+    def _reject_input(self, message, status):
+        """Unusable input: red line in the drop zone, Activity entry and status bar, no dialog."""
+        self.file_info_var.set(message)
+        self.file_info_label.configure(style="Warn.TLabel")
+        self._append_log(f"Not started: {message}")
+        self._set_status(status, "bad")
+
     def _ask(self, title, message):
         return ask_yes_no(self, title, message)
 
@@ -2071,9 +2078,9 @@ class IQConverterGUI(_TkBase):
             self._set_input_file(dirs[0])
             return
         if paths:
-            self._info(
+            self._reject_input(
+                f"Not an IQ file. Drop an IQ recording ({iq_formats.SUFFIXES_TEXT}) or a folder that contains them.",
                 "Not an IQ file",
-                f"Drop an IQ recording ({iq_formats.SUFFIXES_TEXT}) or a folder that contains them.",
             )
 
     def _parse_rbw(self):
@@ -2129,18 +2136,20 @@ class IQConverterGUI(_TkBase):
         if input_path is not None and input_path.is_dir():
             found = self._folder_files(input_path)
             if not found:
-                self._info("No IQ files", f"No {iq_formats.SUFFIXES_TEXT} files in:\n{input_path}")
+                self._reject_input(f"No IQ recordings ({iq_formats.SUFFIXES_TEXT}) in {input_path}.", "No IQ files")
                 return
             self._last_input_dir = str(input_path)
             self._save_settings()
             self._start_jobs(found, root=input_path, skip_existing=bool(self.skip_existing_var.get()))
             return
         if input_path is None or not input_path.is_file():
-            self._error("Invalid input", "Choose an existing IQ recording or a folder of recordings.")
+            self._reject_input("Choose an existing IQ recording or a folder of recordings.", "No input")
             return
         target = iq_formats.iq_file_for(input_path)
         if target is None:
-            self._error("Invalid file", f"The selected input must be an IQ recording ({iq_formats.SUFFIXES_TEXT}).")
+            self._reject_input(
+                f"{input_path.name} is not an IQ recording ({iq_formats.SUFFIXES_TEXT}).", "Invalid file"
+            )
             return
         input_path = Path(target)
         try:
@@ -2151,13 +2160,13 @@ class IQConverterGUI(_TkBase):
                 (self._raw_params() or iq_formats.RawParams()).sample_rate
             ):
                 detail = "Set the raw sample rate in Settings → Raw IQ files."
-            self._error("Invalid file", f"Could not read {input_path.name}:\n{detail}")
+            self._reject_input(f"Could not read this file: {detail}", "Invalid file")
             return
         if info["channels"] < 2:
-            self._error("Need stereo IQ", "Need stereo IQ (I left, Q right).")
+            self._reject_input(f"Need stereo IQ (I left, Q right) — {input_path.name} is mono.", "Need stereo IQ")
             return
         if info["frames"] < 1:
-            self._error("Invalid file", f"{input_path.name} has no samples.")
+            self._reject_input(f"{input_path.name} has no samples.", "Invalid file")
             return
         self._start_jobs([input_path])
 
@@ -2182,11 +2191,11 @@ class IQConverterGUI(_TkBase):
             return
         wav_paths = [Path(p) for p in wav_paths]
         if not wav_paths:
-            self._error("No files", "No IQ files to convert.")
+            self._reject_input("No IQ files to convert.", "No files")
             return
         missing = [p for p in wav_paths if not p.is_file()]
         if missing:
-            self._error("Missing file", f"This file no longer exists:\n{missing[0]}")
+            self._reject_input(f"This file no longer exists: {missing[0]}", "Missing file")
             return
 
         rbw = self._parse_rbw()
@@ -2215,8 +2224,11 @@ class IQConverterGUI(_TkBase):
             )
             return
 
-        if root is not None:
-            jobs = engine().plan_batch(wav_paths, output_dir, root=root)
+        run_dir = None
+        if root is not None or len(wav_paths) > 1:
+            run_name = Path(root).name if root is not None else time.strftime("Batch %Y-%m-%d %H-%M")
+            run_dir = engine().batch_run_folder(output_dir, run_name or "Batch", reuse=skip_existing)
+            jobs = engine().plan_batch(wav_paths, run_dir, root=root)
         else:
             jobs = [(p, output_dir, n) for p, n in zip(wav_paths, unique_output_names(wav_paths))]
         skipped = 0
@@ -2226,7 +2238,7 @@ class IQConverterGUI(_TkBase):
             jobs = kept
         if not jobs:
             self._append_log(f"Nothing to convert: all {skipped} recording(s) are already converted.")
-            self._info("Nothing to convert", f"All {skipped} recording(s) in this folder are already converted.")
+            self._set_status("Nothing to convert", "idle")
             return
         wav_paths = [job[0] for job in jobs]
         raw = self._raw_params()
@@ -2252,7 +2264,8 @@ class IQConverterGUI(_TkBase):
         self._progress_stage = "Starting…"
         self._convert_started_at = time.monotonic()
         self._estimated_total_s = estimated
-        self._open_when_done = bool(self.open_when_done_var.get()) and len(wav_paths) == 1
+        self._open_when_done = bool(self.open_when_done_var.get())
+        self._last_run_dir = run_dir
         self._job_cmap = cmap
         self._job_freq_smooth = freq_smooth
         self._job_db_auto = db_auto
@@ -2269,7 +2282,9 @@ class IQConverterGUI(_TkBase):
             self._append_log(f"Starting conversion: {wav_paths[0].name}")
         else:
             self._append_log(f"Batch conversion: {len(wav_paths)} IQ files")
-        self._append_log(f"RBW = {rbw:g} Hz → {output_dir}")
+        self._append_log(f"RBW = {rbw:g} Hz → {run_dir or output_dir}")
+        if run_dir is not None:
+            self._append_log(f"Run folder: {run_dir}")
         self._append_log(
             f"Display: {cmap}  ·  freq smooth {'on' if freq_smooth else 'off'}  ·  "
             + ("auto dB" if db_auto else "manual dB")
@@ -2474,23 +2489,14 @@ class IQConverterGUI(_TkBase):
                 self._append_log(f"Saved spectrum + spectrogram: {png_path}")
                 self._append_log(timing)
                 if self._open_when_done:
-                    try:
-                        os.startfile(png_path)
-                    except OSError as exc:
-                        self._warn(
-                            "Image created",
-                            f"The PNG was created, but Windows could not open it automatically.\n\n{exc}",
-                        )
+                    self._open_image(png_path)
             else:
                 self._set_status(f"{STATUS_SAVED} — {len(ok)} files", "ok")
                 self.time_var.set(timing)
                 for png_path in ok:
                     self._append_log(f"Saved spectrum + spectrogram: {png_path}")
-                self._append_log(f"Batch complete: {len(ok)} files. {timing}")
-                self._info(
-                    "Batch complete",
-                    f"Converted {len(ok)} files to:\n{ok[0].parent}",
-                )
+                self._append_log(f"Batch complete: {len(ok)} files in {ok[0].parent}. {timing}")
+                self._open_batch_viewer(ok)
             return
 
         if ok and failed:
@@ -2500,16 +2506,19 @@ class IQConverterGUI(_TkBase):
             for png_path in ok:
                 self._append_log(f"Saved spectrum + spectrogram: {png_path}")
             self._append_log(timing)
-            self._warn("Batch finished with errors", self._batch_summary(ok, failed))
+            self._append_log(self._batch_summary(ok, failed))
+            self._open_batch_viewer(ok)
             return
 
         self.progress_var.set(0)
         self._set_status(STATUS_FAILED, "bad")
         self.time_var.set("")
         if len(failed) == 1:
-            self._error("Conversion failed", failed[0][1])
+            self.file_info_var.set(f"Conversion failed: {failed[0][1]}")
+            self.file_info_label.configure(style="Warn.TLabel")
+            self._append_log(f"Conversion failed: {failed[0][1]}")
         else:
-            self._error("Conversion failed", self._batch_summary(ok, failed))
+            self._append_log(self._batch_summary(ok, failed))
 
     def _format_run_timing(self, elapsed, estimated):
         if elapsed < 60:
@@ -2555,8 +2564,22 @@ class IQConverterGUI(_TkBase):
                 lines.append(f"• … and {len(failed) - 12} more")
         return "\n".join(lines)
 
+    def _open_image(self, png_path):
+        try:
+            os.startfile(png_path)
+        except OSError as exc:
+            self._append_log(f"The PNG was created, but Windows could not open it: {exc}")
+
+    def _open_batch_viewer(self, ok):
+        """Open the first PNG of a batch; the viewer sweeps the rest of the run folder."""
+        if ok and self._open_when_done:
+            self._open_image(min(ok, key=lambda p: engine().natural_key(Path(p).name)))
+
     def open_output_folder(self):
         output_dir = self._output_dir()
+        run_dir = getattr(self, "_last_run_dir", None)
+        if run_dir is not None and Path(run_dir).is_dir():
+            output_dir = Path(run_dir)
         try:
             output_dir.mkdir(parents=True, exist_ok=True)
         except OSError as exc:

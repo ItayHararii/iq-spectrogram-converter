@@ -371,8 +371,16 @@ def test_folder_listing_subfolders_planning_and_skipping(tmp_path):
     out = tmp_path / "out"
     plan = iq_data.plan_batch(iq_formats.list_iq_files(root, recursive=True), out, root=root)
     assert [(p.name, d.relative_to(out).as_posix(), n) for p, d, n in plan] == [
-        ("a.cu8", ".", "a.png"), ("a.wav", ".", "a (2).png"), ("b.sigmf-meta", "day 1", "b.png"),
+        ("a.cu8", ".", "a.png"), ("a.wav", ".", "a (2).png"), ("b.sigmf-meta", ".", "day 1 - b.png"),
     ]
+    names = [n for _p, _d, n in iq_data.plan_batch([root / "x10.wav", root / "x2.wav", root / "x1.wav"], out)]
+    assert names == ["x1.png", "x2.png", "x10.png"], "natural order = conversion order = viewer order"
+    assert iq_data.batch_run_folder(out, "run") == out / "run"
+    (out / "run").mkdir(parents=True)
+    assert iq_data.batch_run_folder(out, "run") == out / "run", "an empty folder is reused"
+    (out / "run" / "old.png").write_bytes(b"png")
+    assert iq_data.batch_run_folder(out, "run") == out / "run (2)"
+    assert iq_data.batch_run_folder(out, "run", reuse=True) == out / "run"
     png = out / "day 1" / "b.png"
     png.parent.mkdir(parents=True)
     png.write_bytes(b"png")

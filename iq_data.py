@@ -327,29 +327,56 @@ def part_time_offset(path, raw=None):
     return part, offset
 
 
-def plan_batch(files, output_dir, root=None):
-    """(recording, output folder, PNG name) for each file of a batch.
+def natural_key(text):
+    return [int(part) if part.isdigit() else part.casefold() for part in re.split(r"(\d+)", str(text))]
 
-    With `root` (the folder that was chosen), recordings in subfolders get the same
-    subfolders under `output_dir`. Equal names in one output folder become
+
+def plan_batch(files, output_dir, root=None):
+    """(recording, output folder, PNG name) for each file of a batch, in conversion order.
+
+    Every PNG goes straight into `output_dir` (the run folder) so an image viewer can
+    sweep through the whole batch. Recordings in subfolders of `root` get the subfolder
+    in the name (``sub - name.png``). Files are naturally sorted by that name, so the
+    viewer's name order matches the conversion order. Equal names become
     ``name.png``, ``name (2).png``, ... so nothing is overwritten silently.
     """
-    out = []
-    seen = {}
-    for path in files:
-        path = Path(path)
-        target = Path(output_dir)
+
+    def label(path):
         if root is not None:
             try:
-                target = target / path.parent.relative_to(root)
+                parts = path.parent.relative_to(root).parts
             except ValueError:
-                pass
-        stem = path.stem
-        key = (str(target).casefold(), stem.casefold())
+                parts = ()
+            if parts:
+                return " - ".join((*parts, path.stem))
+        return path.stem
+
+    labelled = sorted(((Path(p), label(Path(p))) for p in files), key=lambda item: natural_key(item[1]))
+    out = []
+    seen = {}
+    for path, stem in labelled:
+        key = stem.casefold()
         seen[key] = seen.get(key, 0) + 1
         name = f"{stem}.png" if seen[key] == 1 else f"{stem} ({seen[key]}).png"
-        out.append((path, target, name))
+        out.append((path, Path(output_dir), name))
     return out
+
+
+def batch_run_folder(output_dir, name, reuse=False):
+    """The run folder for one batch: ``output_dir/name``.
+
+    With `reuse` ("skip already converted") the same folder is used again, since that is
+    where the earlier PNGs are looked for. Otherwise a folder that already holds PNGs
+    gets the next free `` (2)``, `` (3)``, ... suffix so runs never interleave.
+    """
+    base = Path(output_dir) / name
+    if reuse:
+        return base
+    candidate, n = base, 1
+    while candidate.is_dir() and any(candidate.glob("*.png")):
+        n += 1
+        candidate = base.with_name(f"{name} ({n})")
+    return candidate
 
 
 def _source_files(path):
