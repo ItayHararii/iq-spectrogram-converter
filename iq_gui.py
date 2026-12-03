@@ -26,6 +26,7 @@ from iq_theme import (
     DropZone,
     IconButton,
     InfoShim,
+    make_text_copyable,
     SegmentedControl,
     ThemeSwitch,
     Tooltip,
@@ -82,7 +83,7 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.10.1"
+__version__ = "1.10.2"
 # Converts IQ recordings from any sensor that writes these formats (same Sensorz look as the IQ Recorder).
 APP_NAME = "IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
@@ -1164,6 +1165,7 @@ class IQConverterGUI(_TkBase):
             highlightcolor=p.focus,
         )
         self.log.grid(row=0, column=0, sticky="nsew")
+        make_text_copyable(self.log)
 
         scroll = ttk.Scrollbar(log_wrap, command=self.log.yview, style="App.Vertical.TScrollbar")
         scroll.grid(row=0, column=1, sticky="ns")
@@ -1901,6 +1903,7 @@ class IQConverterGUI(_TkBase):
         if "error" in result:
             self.file_info_var.set(f"Could not read this file: {result['error']}")
             self.file_info_label.configure(style="Warn.TLabel")
+            self._append_log(f"Could not read {result['path']}: {result['error']}")
             self.time_var.set("")
             return
 

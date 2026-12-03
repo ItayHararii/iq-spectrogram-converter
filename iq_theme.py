@@ -1349,25 +1349,29 @@ def _dashed(draw, pts, width, dash, gap, fill):
                 left = dash if on else gap
 
 
+def _drop_zone_look(p: "Palette", state: str):
+    """(fill, border, dashed, border width) of the drop zone panel for ``state``."""
+    base = _mix_hex(p.surface, p.bg, 0.55) if p.surface != p.bg else p.surface
+    if state == "drag":
+        return _mix_hex(p.surface, p.accent, 0.12), p.accent, False, 2.0
+    if state == "hover":
+        return _mix_hex(p.surface, p.accent, 0.05), p.accent, True, 1.5
+    if state == "focus":
+        return base, p.focus, True, 2.0
+    if state == "selected":
+        return base, p.border, False, 1.0
+    if state == "disabled":
+        return p.bg, p.border, False, 1.0
+    return base, _mix_hex(p.border, p.muted, 0.35), True, 1.5
+
+
 def render_drop_zone(w, h, scale, p: "Palette", *, state: str, icon: str):
     """Panel background + border + icon disc. state: idle | hover | drag | selected | disabled | focus."""
     from PIL import Image, ImageDraw
 
     k = scale * _SS
     size = (max(8, int(round(w * k))), max(8, int(round(h * k))))
-    base = _mix_hex(p.surface, p.bg, 0.55) if p.surface != p.bg else p.surface
-    if state == "drag":
-        fill, border, dashed, bw = _mix_hex(p.surface, p.accent, 0.12), p.accent, False, 2.0
-    elif state == "hover":
-        fill, border, dashed, bw = _mix_hex(p.surface, p.accent, 0.05), p.accent, True, 1.5
-    elif state == "focus":
-        fill, border, dashed, bw = base, p.focus, True, 2.0
-    elif state == "selected":
-        fill, border, dashed, bw = base, p.border, False, 1.0
-    elif state == "disabled":
-        fill, border, dashed, bw = p.bg, p.border, False, 1.0
-    else:
-        fill, border, dashed, bw = base, _mix_hex(p.border, p.muted, 0.35), True, 1.5
+    fill, border, dashed, bw = _drop_zone_look(p, state)
     img = Image.new("RGBA", size, (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
     radius = PANEL_RADIUS * k
@@ -1409,6 +1413,131 @@ def _elide_middle(text: str, font, max_px: int) -> str:
     return ell + text[len(text) - 4 :]
 
 
+def copy_to_clipboard(widget: tk.Misc, text: str) -> None:
+    try:
+        widget.clipboard_clear()
+        widget.clipboard_append(text)
+    except tk.TclError:
+        pass
+
+
+def make_text_copyable(text: tk.Text, palette_getter=current_palette) -> None:
+    """Read-only Text (state disabled) stays selectable: Ctrl+C, Ctrl+A and a right-click
+    menu with Copy, Copy all and Select all."""
+
+    def selected() -> str:
+        try:
+            return text.get("sel.first", "sel.last")
+        except tk.TclError:
+            return ""
+
+    def everything() -> str:
+        return text.get("1.0", "end-1c").rstrip("\n")
+
+    def copy(_event=None):
+        chosen = selected() or everything()
+        if chosen:
+            copy_to_clipboard(text, chosen)
+        return "break"
+
+    def select_all(_event=None):
+        text.tag_add("sel", "1.0", "end-1c")
+        return "break"
+
+    def menu(event):
+        p = palette_getter()
+        popup = tk.Menu(
+            text, tearoff=0, bg=p.surface, fg=p.text, activebackground=p.accent, activeforeground="#FFFFFF"
+        )
+        popup.add_command(label="Copy", command=copy, state="normal" if selected() else "disabled")
+        popup.add_command(label="Copy all", command=lambda: copy_to_clipboard(text, everything()))
+        popup.add_separator()
+        popup.add_command(label="Select all", command=select_all)
+        try:
+            popup.tk_popup(event.x_root, event.y_root)
+        finally:
+            popup.grab_release()
+        return "break"
+
+    text.bind("<Button-1>", lambda e: text.focus_set(), add="+")
+    for seq in ("<Control-c>", "<Control-C>", "<Control-Insert>"):
+        text.bind(seq, copy)
+    for seq in ("<Control-a>", "<Control-A>"):
+        text.bind(seq, select_all)
+    text.bind("<Button-3>", menu)
+    text.copy_selection = copy
+    text.select_everything = select_all
+    text.copy_all = lambda: copy_to_clipboard(text, everything())
+
+
+class SelectableMessage(tk.Text):
+    """A borderless read-only Text that looks like a label but can be selected and copied.
+    Wraps to its width and grows to fit (up to ``max_lines``)."""
+
+    def __init__(self, master, *, font, max_lines: int = 6, palette_getter=current_palette, bg=None):
+        super().__init__(
+            master,
+            height=1,
+            wrap="word",
+            relief="flat",
+            bd=0,
+            padx=0,
+            pady=0,
+            font=font,
+            highlightthickness=0,
+            cursor="xterm",
+            takefocus=0,
+            state="disabled",
+            exportselection=True,
+        )
+        self._max_lines = max_lines
+        self._palette_getter = palette_getter
+        self._bg = bg
+        self._kind = "hint"
+        make_text_copyable(self, palette_getter)
+        self.bind("<Configure>", lambda e: self._fit(), add="+")
+        self.set_palette()
+
+    def set_message(self, message: str, kind: str = "hint") -> None:
+        self._kind = kind
+        self.configure(state="normal")
+        self.delete("1.0", "end")
+        self.insert("1.0", message)
+        self.configure(state="disabled")
+        self.set_palette()
+        self._fit()
+
+    def message(self) -> str:
+        return self.get("1.0", "end-1c")
+
+    def set_palette(self, bg: str | None = None) -> None:
+        if bg is not None:
+            self._bg = bg
+        p = self._palette_getter()
+        colour = {"warn": p.danger, "error": p.danger, "info": p.info}.get(self._kind, p.muted)
+        try:
+            self.configure(
+                bg=self._bg or p.surface,
+                fg=colour,
+                insertbackground=colour,
+                selectbackground=p.accent,
+                selectforeground="#FFFFFF",
+                inactiveselectbackground=p.accent,
+            )
+        except tk.TclError:
+            pass
+
+    def _fit(self) -> None:
+        try:
+            lines = self.count("1.0", "end", "displaylines")
+            lines = (lines[0] if isinstance(lines, tuple) else lines) or 1
+            want = max(1, min(self._max_lines, lines))
+            if int(self.cget("height")) != want:
+                self.configure(height=want)
+        except tk.TclError:
+            pass
+
+
 class DropZone(tk.Canvas):
     """Drag-and-drop target for IQ files or a folder, with a visible Browse button.
 
@@ -1447,6 +1576,8 @@ class DropZone(tk.Canvas):
         self._sub_item = self.create_text(0, 0, anchor="nw", text="", font=self._sub_font)
         self.browse_button = ttk.Button(self, text="Browse", style="Browse.TButton", width=9, command=self._browse)
         self._button_window = self.create_window(0, 0, window=self.browse_button, anchor="e")
+        self.info_text = SelectableMessage(self, font=self._sub_font, max_lines=2, palette_getter=palette_getter)
+        self._info_window = self.create_window(0, 0, window=self.info_text, anchor="nw", state="hidden")
         self._tip = Tooltip(self, "Drop IQ files or a folder here, or choose Browse.", palette_getter)
         self._redraw_job = None
         self.bind("<Configure>", self._on_configure, add="+")
@@ -1510,6 +1641,8 @@ class DropZone(tk.Canvas):
         self._info = info
         self._info_kind = kind
         self._kind_icon = "upload" if not path else "folder" if is_dir else "file"
+        if self.info_text.message() != info or self.info_text._kind != kind:
+            self.info_text.set_message(info, kind)
         full = path if not path else (path + ("\n" + info if info else ""))
         self._tip.text = full or "Drop IQ files or a folder here, or choose Browse."
         self._redraw()
@@ -1593,13 +1726,20 @@ class DropZone(tk.Canvas):
                     width=max_text,
                 )
                 self.coords(self._sub_item, text_x, h // 2 + int(4 * s))
+                self.itemconfigure(self._sub_item, state="normal")
+                self.itemconfigure(self._info_window, state="hidden")
             else:
                 shown = _elide_middle(self._path, self._path_font, max_text)
                 self.itemconfigure(self._title_item, text=shown, font=self._path_font, fill=fg)
                 self.coords(self._title_item, text_x, h // 2 - int(18 * s))
-                colour = {"warn": p.danger, "info": p.info}.get(self._info_kind, p.muted)
-                self.itemconfigure(self._sub_item, text=self._info, fill=colour, width=max_text)
-                self.coords(self._sub_item, text_x, h // 2 - int(4 * s))
+                self.itemconfigure(self._sub_item, state="hidden")
+                self.info_text.set_palette(bg=_drop_zone_look(p, self._visual_state())[0])
+                self.coords(self._info_window, text_x, h // 2 - int(6 * s))
+                self.itemconfigure(
+                    self._info_window,
+                    width=max_text,
+                    state="normal" if self._info else "hidden",
+                )
         except tk.TclError:
             pass
 
@@ -1953,6 +2093,12 @@ class ThemedDialog(tk.Toplevel):
                 )
             btn.pack(side="right", padx=(int(8 * s), 0))
             self._buttons.append(btn)
+        self.copy_text = f"{title}\n{message}"
+        self.copy_button = ttk.Button(row, text="Copy", style="Secondary.TButton", command=self._copy)
+        self.copy_button.pack(side="left")
+        Tooltip(self.copy_button, "Copy the title and message", palette_getter)
+        self.bind("<Control-c>", self._copy)
+        self.bind("<Control-C>", self._copy)
 
         self.bind("<Return>", lambda e: self._choose(buttons[-1]))
         self.bind("<KP_Enter>", lambda e: self._choose(buttons[-1]))
@@ -1983,6 +2129,15 @@ class ThemedDialog(tk.Toplevel):
         x = min(max(left, px_ + (pw - w) // 2), left + aw - w)
         y = min(max(top_, py_ + (ph - h) // 2), top_ + ah - h)
         self.geometry(f"+{x}+{y}")
+
+    def _copy(self, _event=None):
+        copy_to_clipboard(self, self.copy_text)
+        try:
+            self.copy_button.configure(text="Copied")
+            self.after(1200, lambda: self.copy_button.winfo_exists() and self.copy_button.configure(text="Copy"))
+        except tk.TclError:
+            pass
+        return "break"
 
     def _choose(self, label: str) -> None:
         self.result = label

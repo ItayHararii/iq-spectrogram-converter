@@ -689,21 +689,36 @@ class _Hdf5Reader(IQReader):
     def _open(self, h5py, name):
         found = []
         others = []
+        levels = []
+        spectrum_fields = []
 
         def visit(item_name, obj):
             if isinstance(obj, h5py.Dataset):
-                if _text(obj.attrs.get(ITU_CLASS)) == "I/Q":
+                kind = _text(obj.attrs.get(ITU_CLASS))
+                if kind == "I/Q":
                     found.append(obj)
-                elif len(others) < 6:
+                    return
+                fields = obj.dtype.names or ()
+                if kind == "Spectrum" or any(f.startswith("Level_") for f in fields):
+                    levels.append(item_name)
+                    spectrum_fields.extend(f for f in fields if f not in spectrum_fields)
+                if len(others) < 6:
                     others.append(f"{item_name} {obj.shape} {obj.dtype}")
 
         self._file.visititems(visit)
         if not found:
             listed = "; ".join(others) if others else "no data sets"
-            raise IQFileError(
-                f"{name}: no I/Q data set in the ITU-R SM.2117 layout (attribute '{ITU_CLASS}' = 'I/Q'). "
-                f"This HDF5 layout is not recognised. Found: {listed}."
+            details = (
+                f"Details: {name} has no I/Q data set in the ITU-R SM.2117 layout "
+                f"(attribute '{ITU_CLASS}' = 'I/Q'). Found: {listed}."
             )
+            if levels:
+                shown = ", ".join(spectrum_fields)
+                raise IQFileError(
+                    f"This HDF5 holds spectrum levels{f' ({shown})' if shown else ''}, not I/Q samples, "
+                    f"so it can't be converted. Record IQ instead.\n{details}"
+                )
+            raise IQFileError(f"{name}: this HDF5 layout is not recognised (no I/Q samples).\n{details}")
         sets = self._sectors(found, name)
         first = sets[0]
         if first.ndim != 1 or first.dtype.names is None:

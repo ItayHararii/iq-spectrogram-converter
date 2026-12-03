@@ -311,6 +311,56 @@ def test_drop_zone_shows_prompt_then_short_summary_and_full_path_tooltip(app, tm
     app.input_var.set("")
 
 
+def test_file_error_text_is_selectable_and_copies_the_full_message(app, tmp_path):
+    h5py = pytest.importorskip("h5py")
+    path = tmp_path / "spectrum.hdf5"
+    with h5py.File(path, "w") as fh:
+        ds = fh.create_dataset("Spectrum", shape=(801,), dtype=[("Level_pFk", "<f4"), ("Level_RMS", "<f4")])
+        ds.attrs["ITU-R data set class"] = "Spectrum"
+    app.input_var.set(str(path))
+    end = time.monotonic() + 15
+    while "Could not read" not in app.file_info_var.get() and time.monotonic() < end:
+        _pump(app, 0.1)
+    message = app.file_info_var.get()
+    assert "holds spectrum levels (Level_pFk, Level_RMS)" in message and "Found: Spectrum (801,)" in message
+    text = app.drop_zone.info_text
+    assert text.message() == message and text._kind == "warn"
+    import iq_theme
+
+    assert str(text.cget("fg")).lower() == iq_theme.current_palette().danger.lower()
+    assert text.bind("<Control-a>") and text.bind("<Control-c>") and text.bind("<Button-3>")
+    text.select_everything()
+    assert text.get("sel.first", "sel.last") == message
+    text.tag_remove("sel", "1.0", "end")
+    text.tag_add("sel", "1.0", "1.14")
+    text.copy_selection()
+    assert app.clipboard_get() == "Could not read"
+    text.tag_remove("sel", "1.0", "end")
+    text.copy_selection()
+    assert app.clipboard_get() == message
+    assert "Level_RMS" in app.log.get("1.0", "end")
+    app.log.tag_add("sel", "1.0", "end-1c")
+    app.log.copy_selection()
+    assert "Level_RMS" in app.clipboard_get()
+    app.input_var.set("")
+
+
+def test_themed_dialog_copy_button_copies_title_and_message(app, monkeypatch):
+    import iq_theme
+
+    monkeypatch.setattr(iq_theme.ThemedDialog, "deiconify", lambda self: None)
+    dialog = iq_theme.ThemedDialog(app, "Conversion failed", "rec.hdf5: no I/Q samples.", kind="error")
+    try:
+        assert dialog.copy_button.cget("text") == "Copy"
+        dialog.copy_button.invoke()
+        assert app.clipboard_get() == "Conversion failed\nrec.hdf5: no I/Q samples."
+        app.clipboard_clear()
+        dialog._copy()
+        assert app.clipboard_get() == "Conversion failed\nrec.hdf5: no I/Q samples."
+    finally:
+        dialog._choose("OK")
+
+
 def test_theme_switch_slides_only_on_a_user_toggle_and_keeps_state(app, monkeypatch):
     import iq_theme
 

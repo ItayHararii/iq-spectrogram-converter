@@ -452,8 +452,20 @@ def test_hdf5_other_layouts_are_listed_not_guessed(tmp_path):
     path = tmp_path / "other.h5"
     with h5py.File(path, "w") as fh:
         fh.create_dataset("samples", data=np.zeros((100, 2), dtype=np.float32))
-    with pytest.raises(iq_formats.IQFileError, match=r"not recognised\. Found: samples \(100, 2\) float32"):
+    with pytest.raises(iq_formats.IQFileError, match=r"not recognised[\s\S]*Found: samples \(100, 2\) float32"):
         iq_formats.open_iq(path)
+    spectrum = tmp_path / "spectrum.hdf5"
+    with h5py.File(spectrum, "w") as fh:
+        ds = fh.create_dataset("Spectrum", shape=(801,), dtype=[("Level_pFk", "<f4"), ("Level_RMS", "<f4")])
+        ds.attrs[iq_formats.ITU_CLASS] = "Spectrum"
+    with pytest.raises(iq_formats.IQFileError) as info:
+        iq_formats.open_iq(spectrum)
+    first, details = str(info.value).split("\n", 1)
+    assert first == (
+        "This HDF5 holds spectrum levels (Level_pFk, Level_RMS), not I/Q samples, "
+        "so it can't be converted. Record IQ instead."
+    )
+    assert "Found: Spectrum (801,)" in details and "Level_RMS" in details
     two = tmp_path / "two.h5"
     pcm = _pairs(4000)
     with h5py.File(two, "w") as fh:
