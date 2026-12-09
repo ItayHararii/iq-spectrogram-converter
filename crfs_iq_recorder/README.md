@@ -12,6 +12,8 @@ On a PC with Python, double-click `build_exe.bat`. Copy `dist\CRFS_IQ_Recorder.e
 
 The EXE is not stored in Git. Each version is tagged and the EXE is attached to the matching GitHub Release (keep older releases for rollback).
 
+**1.22.0:** faster Excel Collection rows: the sensor write-out wait overlaps the download, allows about one capture still buffered, and the re-listing settle is 2 s instead of 5 s.
+
 **1.21.1:** the Manual Recording Excel log accepts `.xlsx` as well as `.xlsm`, lists every visible worksheet to log into (remembered per workbook), and allows a typed target class.
 
 **1.21.0:** refreshed header (theme switch pill, settings gear) matching the IQ Spectrogram Converter.

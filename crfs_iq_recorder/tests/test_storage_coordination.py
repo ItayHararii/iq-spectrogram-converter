@@ -2,8 +2,9 @@
 
 Hardware, 6 Nov 2026, 2110-2170 MHz at 125 MS/s, 5 s: idle 4.869 s; requested 11 s after the previous
 file was final, with 247 MB of it still unwritten, 4.634 s; with a download reading the stick 4.835 s.
-So no download starts while a capture is in flight, the next request waits while a download is
-transferring, and then until the sensor has written its data out (bounded).
+So no download starts while a capture is in flight and the next request waits while a download is
+transferring. The wait for the sensor's write-out runs alongside the listing and the download, allows
+about one capture still buffered, and is bounded.
 """
 
 from __future__ import annotations
@@ -236,8 +237,124 @@ def test_a_storage_wait_cut_short_by_closing_sends_nothing(qapp, tmp_path, monke
     runner._tick()
     assert len(jobs) == 1 and runner._storage_settle_pending
     assert runner.status()["text"].startswith("Waiting for the sensor to finish writing to its storage")
-    assert runner._drain_downloads() is None and not runner._downloads_active, "downloads wait for the check too"
     runner.shutdown()
     work, apply = jobs[0]
     apply(work())
     assert len(host.requests) == 1
+
+
+def test_constants_allow_one_capture_buffered_and_a_shorter_relist():
+    assert cr.STORAGE_BACKLOG_LIMIT == 256 * MB
+    assert cr.FINALIZE_SETTLE_S == 2.0 and cr.FINALIZE_POLLS == 3
+    assert cr.STORAGE_SETTLE_MAX_S == 180.0
+
+
+def test_a_backlog_under_the_limit_does_not_wait(qapp, tmp_path, monkeypatch):  # noqa: F811
+    browser = _Browser([200 * MB])
+    monkeypatch.setattr("crfs_iq_recorder.sftp_window._open_browser", lambda *_a, **_k: browser)
+    host, runner, logs = _waiting_runner(qapp, tmp_path)
+    host._conn.demo = False
+    runner._tick()
+    assert len(host.requests) == 2
+    assert not [m for m in logs if "storage" in m], logs
+
+
+def test_the_limit_grows_to_the_next_captures_size(qapp, tmp_path, monkeypatch):  # noqa: F811
+    import dataclasses
+
+    monkeypatch.setattr(cr, "STORAGE_SETTLE_POLL_S", 0.01)
+    monkeypatch.setattr(cr, "STORAGE_SETTLE_MAX_S", 0.05)
+    monkeypatch.setattr("crfs_iq_recorder.sftp_window._open_browser", lambda *_a, **_k: _Browser([400 * MB]))
+    host, runner, logs = _waiting_runner(qapp, tmp_path)
+    host._conn.demo = False
+    plan = runner.session.plan
+    plan.tasks[:] = [dataclasses.replace(t, estimated_bytes=500 * MB) for t in plan.tasks]
+    runner._tick()
+    assert len(host.requests) == 2
+    assert not [m for m in logs if "storage" in m], "400 MB is under one 500 MB capture"
+
+
+def test_a_backlog_over_the_limit_still_blocks_until_it_drains(qapp, tmp_path, monkeypatch):  # noqa: F811
+    jobs = []
+    browser = _Browser([600 * MB, 400 * MB, 300 * MB, 250 * MB])
+    monkeypatch.setattr(cr, "STORAGE_SETTLE_POLL_S", 0.01)
+    monkeypatch.setattr("crfs_iq_recorder.sftp_window._open_browser", lambda *_a, **_k: browser)
+    host, runner, logs = _waiting_runner(qapp, tmp_path)
+    host._conn.demo = False
+    host._start_job = lambda work, apply: jobs.append((work, apply))
+    runner._tick()
+    runner._tick()
+    assert len(jobs) == 1 and len(host.requests) == 1, "blocked while the check runs"
+    work, apply = jobs[0]
+    result = work()
+    assert result["last"] == 250 * MB and browser.readings == [250 * MB], "polled until under 256 MB"
+    apply(result)
+    assert len(host.requests) == 2
+    assert any(m.startswith("Waited ") for m in logs)
+
+
+def _overlap_runner(app, tmp_path, monkeypatch):
+    """Capture 1 confirmed; the storage check and capture 1's download are both outstanding."""
+    jobs = []
+    monkeypatch.setattr(cr, "FINALIZE_SETTLE_S", 0.01)
+    monkeypatch.setattr("crfs_iq_recorder.sftp_window._open_browser", lambda *_a, **_k: _Browser([300 * MB, 8 * MB]))
+    host = FakeHost()
+    runner = _runner(tmp_path, host)
+    started = []
+
+    def start(task_key, round_id, item):
+        started.append(item["name"])
+        runner._downloads_active.append((_Thread(), _Worker(item["name"]), task_key, round_id))
+
+    runner._start_download = start
+    runner.start_session(_plan(tmp_path), Schedule(mode=MODE_NOW), _settings(auto_download=True, wait_s=0.0))
+    assert len(host.requests) == 1
+    host._conn.demo = False
+    host._start_job = lambda work, apply: jobs.append((work, apply))
+    host.finish(host.requests[0])
+    _pump(app, 0.05)
+    runner._tick()
+    _pump(app, 0.1)
+    storage = jobs[0]
+    assert runner._storage_settle_pending and storage[0].__qualname__.startswith("CellularRunner._begin_storage_settle"), (
+        "the storage check starts right after the capture, before the re-listing"
+    )
+    # The re-listing runs as a job too: run it so the download is queued.
+    while len(jobs) > 1:
+        work, apply = jobs.pop(1)
+        apply(work())
+    return host, runner, jobs, started, storage
+
+
+def test_download_and_storage_wait_overlap_download_first(qapp, tmp_path, monkeypatch):  # noqa: F811
+    host, runner, jobs, started, _ = _overlap_runner(qapp, tmp_path, monkeypatch)
+    assert started == ["file_000001_0001.wav"], "the download runs while the storage check is outstanding"
+    assert runner._storage_settle_pending
+    runner._downloads_active.clear()
+    runner._tick()
+    assert len(host.requests) == 1, "the storage check still holds the request"
+    work, apply = jobs.pop(0)
+    apply(work())
+    assert len(host.requests) == 2, "the request goes when the later of the two finishes"
+
+
+def test_download_and_storage_wait_overlap_storage_first(qapp, tmp_path, monkeypatch):  # noqa: F811
+    host, runner, jobs, started, _ = _overlap_runner(qapp, tmp_path, monkeypatch)
+    work, apply = jobs.pop(0)
+    apply(work())
+    assert runner._storage_settled and len(host.requests) == 1, "the download still holds the request"
+    runner._downloads_active.clear()
+    runner._tick()
+    assert len(host.requests) == 2
+
+
+@pytest.mark.parametrize("action", ["pause", "stop"])
+def test_pause_or_stop_during_the_overlap_sends_nothing_and_downloads_still_drain(qapp, tmp_path, monkeypatch, action):  # noqa: F811
+    host, runner, jobs, started, _ = _overlap_runner(qapp, tmp_path, monkeypatch)
+    getattr(runner, action)()
+    work, apply = jobs.pop(0)
+    apply(work())
+    runner._downloads_active.clear()
+    runner._tick()
+    assert len(host.requests) == 1, "nothing else was sent"
+    assert started == ["file_000001_0001.wav"], "the confirmed capture's download was not dropped"
