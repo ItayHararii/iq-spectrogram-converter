@@ -1,6 +1,6 @@
 # Excel Collection - how it works (developer report)
 
-**Version:** CRFS IQ Recorder 1.21.0 (December 2026; one request per row since 1.13.0). An automatic update (1.20.0) is never installed while a collection runs, is paused or waits for a scheduled pass, or while its downloads and checks run; it waits for the app to be closed or for a moment with nothing in progress.
+**Version:** CRFS IQ Recorder 1.21.1 (December 2026; one request per row since 1.13.0). An automatic update (1.20.0) is never installed while a collection runs, is paused or waits for a scheduled pass, or while its downloads and checks run; it waits for the app to be closed or for a moment with nothing in progress.
 **Operator guide:** the "Excel Collection" section of the [Quick Start](confluence/CRFS_IQ_Recorder_Quick_Start.md).
 **QA:** `QA_REPORT.md` at the repository root, Parts D to G.
 

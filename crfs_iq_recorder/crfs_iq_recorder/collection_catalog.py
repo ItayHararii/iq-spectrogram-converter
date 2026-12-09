@@ -52,6 +52,8 @@ class WorkbookCatalog:
     events: tuple[str, ...]
     worksheets: tuple[str, ...]
     sensor_names: tuple[str, ...]
+    # Every visible sheet, in workbook order, whether or not it already has log headers.
+    sheet_names: tuple[str, ...] = ()
 
     def mappings_for_class(self, name: str) -> list[ClassMapping]:
         return [item for item in self.mappings if item.target_class == name]
@@ -159,6 +161,8 @@ def preferred_event(events: Iterable[str]) -> str:
 def load_catalog_from_rows(
     path: str,
     sheets: Iterable[tuple[str, Iterable[Any], Iterable[Iterable[Any]]]],
+    *,
+    sheet_names: Iterable[str] = (),
 ) -> WorkbookCatalog:
     mappings: list[ClassMapping] = []
     events: list[str] = []
@@ -178,6 +182,7 @@ def load_catalog_from_rows(
         events=_unique_keep_order(events),
         worksheets=tuple(worksheets),
         sensor_names=_unique_keep_order(sensors),
+        sheet_names=_unique_keep_order(list(sheet_names) or worksheets),
     )
 
 
@@ -210,6 +215,7 @@ def load_workbook_catalog(path: str | Path) -> WorkbookCatalog:
     workbook = load_workbook(file, read_only=True, data_only=True, keep_vba=False)
     try:
         sheets: list[tuple[str, list[Any], list[list[Any]]]] = []
+        visible: list[str] = []
         for name in workbook.sheetnames:
             ws = workbook[name]
             if getattr(ws, "sheet_state", "visible") != "visible":
@@ -217,10 +223,13 @@ def load_workbook_catalog(path: str | Path) -> WorkbookCatalog:
                 # workbook in the field had a hidden "TETRA" next to the live
                 # "TETRA)" sheet, and every row went into the hidden one.
                 continue
+            if not hasattr(ws, "iter_rows"):
+                continue  # chartsheet
+            visible.append(name)
             rows = sheet_rows(ws)
             if not rows:
                 continue
             sheets.append((name, rows[0], rows[1:]))
-        return load_catalog_from_rows(str(file), sheets)
+        return load_catalog_from_rows(str(file), sheets, sheet_names=visible)
     finally:
         workbook.close()

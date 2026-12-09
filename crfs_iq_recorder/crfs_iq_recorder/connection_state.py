@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .constants import (
     DEFAULT_BANDWIDTH_HZ,
@@ -90,6 +90,8 @@ class ConnectionState:
     excel_enabled: bool = False
     excel_workbook: str = ""
     collection_event: str = ""
+    # Worksheet the user picked for each logging workbook (path -> sheet name).
+    excel_sheets: dict = field(default_factory=dict)
     repeat_mode: str = "off"
     repeat_count: int = 2
     repeat_wait_s: float = DEFAULT_REPEAT_WAIT_S
@@ -142,6 +144,7 @@ class ConnectionState:
             "excel_enabled": bool(self.excel_enabled),
             "excel_workbook": self.excel_workbook,
             "collection_event": self.collection_event,
+            "excel_sheets": {str(k): str(v) for k, v in (self.excel_sheets or {}).items() if k and v},
             "repeat_mode": self.repeat_mode if self.repeat_mode in {"off", "count", "until"} else "off",
             "repeat_count": int(self.repeat_count) if int(self.repeat_count) > 0 else 2,
             "repeat_wait_s": wait_s,
@@ -207,6 +210,10 @@ class ConnectionState:
         state.excel_enabled = bool(data.get("excel_enabled", False))
         state.excel_workbook = str(data.get("excel_workbook") or "")
         state.collection_event = str(data.get("collection_event") or "")
+        sheets = data.get("excel_sheets")
+        state.excel_sheets = (
+            {str(k): str(v) for k, v in sheets.items() if k and v} if isinstance(sheets, dict) else {}
+        )
         mode = str(data.get("repeat_mode") or "off").strip().casefold()
         state.repeat_mode = mode if mode in {"off", "count", "until"} else "off"
         try:

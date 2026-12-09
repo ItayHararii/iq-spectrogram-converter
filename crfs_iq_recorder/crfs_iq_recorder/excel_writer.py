@@ -211,13 +211,34 @@ def find_row_with_iq_names(ws: Worksheet, names: list[str]) -> int | None:
     return min(hits) if hits else None
 
 
+def missing_log_headers(headers: dict[str, int]) -> list[str]:
+    return [name for name in REQUIRED_HEADERS if name not in headers]
+
+
+def ensure_log_headers(ws: Worksheet) -> dict[str, int]:
+    """Header map of row 1, with any missing log column added right of the last header.
+
+    Lets the user log into any sheet they pick (an empty one included); the
+    new headers only go into empty row-1 cells, so nothing is overwritten.
+    """
+    headers = _header_map(ws)
+    missing = missing_log_headers(headers)
+    if not missing:
+        return headers
+    col = max(headers.values()) if headers else 0
+    for name in missing:
+        col += 1
+        while ws.cell(1, col).value not in (None, ""):
+            col += 1
+        ws.cell(1, col).value = name
+        headers[name] = col
+    return headers
+
+
 def append_iq_row(ws: Worksheet, row_data: ExcelRow) -> int:
     from openpyxl.utils import get_column_letter
 
-    headers = _header_map(ws)
-    missing = [name for name in REQUIRED_HEADERS if name not in headers]
-    if missing:
-        raise ValueError(f"Worksheet {ws.title!r} is missing columns: {', '.join(missing)}")
+    headers = ensure_log_headers(ws)
     columns = max(headers.values())
     incoming = split_iq_filenames(row_data.filename) or [row_data.filename]
     found = find_row_with_iq_names(ws, incoming)
@@ -298,7 +319,8 @@ def append_rows_openpyxl(path: Path, rows: list[ExcelRow]) -> list[int]:
 
     try:
         # Spectrogram thumbnails (and any other linked picture) keep their click links.
-        workbook = load_workbook_keeping_links(path, keep_vba=True)
+        # keep_vba on a .xlsx makes openpyxl save it with the macro content type, which Excel refuses to open.
+        workbook = load_workbook_keeping_links(path, keep_vba=path.suffix.casefold() == ".xlsm")
     except PermissionError as exc:
         raise ExcelBusyError(f"Could not open {path.name}. It may be open in Excel.") from exc
     try:

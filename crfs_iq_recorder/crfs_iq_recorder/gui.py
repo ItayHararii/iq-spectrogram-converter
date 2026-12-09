@@ -114,6 +114,7 @@ from .file_watch import (
     update_file_watch,
 )
 from .frequency import (
+    FreqTextStyle,
     FrequencyError,
     FrequencyPlan,
     display_from_hz,
@@ -205,6 +206,22 @@ from .worker_threads import track as track_worker_thread
 TAB_MANUAL = "Manual Recording"
 TAB_EXCEL = "Excel Collection"
 _SEE_DETAILS = re.compile(r"\s*See (the )?(diagnostic log|details)\.\s*$")
+# openpyxl reads and writes these; legacy .xls is not supported.
+WORKBOOK_SUFFIXES = {".xlsx", ".xlsm"}
+
+
+def _file_mtime(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
+
+
+def _short_read_error(exc: BaseException) -> str:
+    if isinstance(exc, PermissionError):
+        return "file is locked"
+    text = str(exc).strip().splitlines()[0] if str(exc).strip() else type(exc).__name__
+    return text[:80]
 
 
 def _close_client(client: Any) -> None:
@@ -350,6 +367,7 @@ class MainWindow(QMainWindow):
         self._log_collapsed = False
         self._log_sizes = [680, 300]
         self._catalog = None
+        self._catalog_error = ""
         self._excel_store = ExcelLogStore()
         self._merge = MergeController(self)
         self._merge.live_stem = self._live_recording_stem
@@ -996,9 +1014,10 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 2, 0, 2)
         layout.setSpacing(10)
 
-        self.excel_check = QCheckBox("Log each recording to an Excel log workbook (.xlsm)")
+        self.excel_check = QCheckBox("Log each recording to an Excel workbook")
         self.excel_check.setToolTip(
-            "Adds a row per recording to a worksheet of your .xlsm collection log.\n"
+            "Adds a row per recording to the chosen worksheet of your .xlsx or .xlsm log.\n"
+            "Missing log columns are added to the sheet's first row.\n"
             "This is not the protocol workbook of the Excel Collection tab."
         )
         self.excel_check.setChecked(bool(self._conn.excel_enabled))
@@ -1021,7 +1040,7 @@ class MainWindow(QMainWindow):
         self.workbook_edit = QLineEdit()
         self.workbook_edit.setReadOnly(True)
         self.workbook_edit.setFixedHeight(CONTROL_H)
-        self.workbook_edit.setPlaceholderText("Choose a .xlsm collection workbook")
+        self.workbook_edit.setPlaceholderText("Choose a .xlsx or .xlsm workbook")
         if self._conn.excel_workbook:
             self.workbook_edit.setText(self._conn.excel_workbook)
         browse = self._ghost_button("Browse…", "Choose the collection workbook")
@@ -1044,6 +1063,12 @@ class MainWindow(QMainWindow):
         self.sheet_combo.setEditable(True)
         self.sheet_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         apply_combo_popup_palette(self.sheet_combo, dark=False)
+        self.sheet_combo.currentTextChanged.connect(self._on_sheet_edited)
+        self._catalog_mtime: float | None = None
+        self._catalog_watch = QTimer(self)
+        self._catalog_watch.setInterval(5000)
+        self._catalog_watch.timeout.connect(self._check_workbook_changed)
+        self._catalog_watch.start()
         for combo in (self.event_combo, self.class_combo, self.sheet_combo):
             combo.setFixedHeight(CONTROL_H)
         grid.addWidget(FieldLabel("Collection event"), 1, 0)
@@ -1387,7 +1412,7 @@ class MainWindow(QMainWindow):
             self,
             "Collection workbook",
             start,
-            "Excel macro workbook (*.xlsm)",
+            "Excel workbooks (*.xlsx *.xlsm)",
         )
         if not path:
             return
@@ -1397,15 +1422,25 @@ class MainWindow(QMainWindow):
     def _load_workbook(self, path: str, *, quiet: bool = False) -> bool:
         file = Path(path)
         if not file.is_file():
+            self._catalog_error = "workbook not found"
+            self._update_collection_status()
             if not quiet:
                 QMessageBox.warning(self, "Workbook", "That workbook file was not found.")
             return False
+        if file.suffix.casefold() not in WORKBOOK_SUFFIXES:
+            if not quiet:
+                QMessageBox.warning(self, "Workbook", "Choose a .xlsx or .xlsm workbook (.xls is not supported).")
+            return False
+        mtime = _file_mtime(file)
         try:
             catalog = load_workbook_catalog(file)
         except Exception as exc:
+            self._catalog_error = _short_read_error(exc)
+            self._update_collection_status()
             if not quiet:
                 QMessageBox.warning(self, "Workbook", f"Could not read the workbook: {exc}")
             return False
+        self._catalog_mtime = mtime
         self._catalog_token += 1
         self._apply_catalog(file, catalog, quiet=quiet)
         return True
@@ -1417,9 +1452,13 @@ class MainWindow(QMainWindow):
             return
         self._catalog_token += 1
         token = self._catalog_token
+        mtime = _file_mtime(file)
 
         def work() -> tuple[int, Path, Any]:
-            return token, file, load_workbook_catalog(file)
+            try:
+                return token, file, load_workbook_catalog(file)
+            except Exception as exc:  # reported in the status line, not as a dialog
+                return token, file, exc
 
         def done(result: Any) -> None:
             if not self._alive or not isinstance(result, tuple) or len(result) != 3:
@@ -1429,24 +1468,58 @@ class MainWindow(QMainWindow):
                 return
             if str(got_file) != str(self._conn.excel_workbook or ""):
                 return
+            self._catalog_mtime = mtime
+            if isinstance(catalog, Exception):
+                self._catalog_error = _short_read_error(catalog)
+                self._update_collection_status()
+                return
             self._apply_catalog(got_file, catalog, quiet=True)
 
         self._start_job(work, done)
 
+    def _check_workbook_changed(self) -> None:
+        """Re-read the sheet list when the workbook file was saved since it was loaded."""
+        if not self._alive or self._catalog_mtime is None:
+            return
+        path = str(self._conn.excel_workbook or "").strip()
+        if not path:
+            return
+        mtime = _file_mtime(Path(path))
+        if mtime is not None and mtime != self._catalog_mtime:
+            self._catalog_mtime = mtime
+            self._load_workbook_in_background(path)
+
+    def _on_sheet_edited(self, text: str = "") -> None:
+        if self.sheet_combo.signalsBlocked():
+            return
+        book = str(self._conn.excel_workbook or "").strip()
+        sheet = (text or "").strip()
+        if book and sheet:
+            self._conn.excel_sheets[book] = sheet
+
     def _apply_catalog(self, file: Path, catalog: Any, *, quiet: bool) -> None:
         self._catalog = catalog
+        self._catalog_error = ""
         self.workbook_edit.setText(str(file))
         self._conn.excel_workbook = str(file)
+        typed_event = self.event_combo.currentText().strip()
+        typed_class = self.class_combo.currentText().strip() if self._class_user_set else ""
         self.event_combo.blockSignals(True)
         self.sheet_combo.blockSignals(True)
         self.class_combo.blockSignals(True)
         self.event_combo.clear()
         self.event_combo.addItems(list(catalog.events))
-        event = self._conn.collection_event or preferred_event(catalog.events)
+        event = typed_event or self._conn.collection_event or preferred_event(catalog.events)
         if event:
             self.event_combo.setCurrentText(event)
         self.sheet_combo.clear()
-        self.sheet_combo.addItems(list(catalog.worksheets))
+        names = list(catalog.sheet_names or catalog.worksheets)
+        self.sheet_combo.addItems(names)
+        saved_sheet = self._conn.excel_sheets.get(str(file), "")
+        if saved_sheet in names:
+            self.sheet_combo.setCurrentText(saved_sheet)
+        elif catalog.worksheets:
+            self.sheet_combo.setCurrentText(catalog.worksheets[0])
         classes: list[str] = []
         seen: set[str] = set()
         for item in catalog.mappings:
@@ -1456,10 +1529,14 @@ class MainWindow(QMainWindow):
             classes.append(item.target_class)
         self.class_combo.clear()
         self.class_combo.addItems(classes)
+        self.class_combo.setCurrentText(typed_class)
+        self.class_combo.lineEdit().setPlaceholderText(
+            "Choose or type a class" if classes else "Type the target class"
+        )
         self.event_combo.blockSignals(False)
         self.sheet_combo.blockSignals(False)
         self.class_combo.blockSignals(False)
-        self._class_user_set = False
+        self._class_user_set = bool(typed_class) or saved_sheet in names
         self._refresh_class_suggestion()
         if not quiet:
             self.log(f"Logging workbook loaded: {file.name}.")
@@ -1523,6 +1600,8 @@ class MainWindow(QMainWindow):
         pending = self._excel_store.pending_count()
         if pending:
             excel = f"Pending Excel updates: {pending}"
+        elif hasattr(self, "excel_check") and self.excel_check.isChecked() and self._catalog_error:
+            excel = f"Excel: Could not read workbook ({self._catalog_error})"
         elif hasattr(self, "excel_check") and self.excel_check.isChecked():
             excel = "Excel: Saved"
         else:
@@ -2798,17 +2877,22 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, "Cannot start", "Choose a collection workbook before logging to Excel.")
                 return
             match = self._selected_mapping()
-            if match is None or not match.unique or match.mapping is None:
+            chosen_sheet = self.sheet_combo.currentText().strip()
+            if match is not None and match.unique and match.mapping is not None:
+                mapping = match.mapping
+            elif chosen_sheet:
+                # A sheet without class rows (or a class typed by hand): log into the chosen sheet as is.
+                mapping = None
+            else:
                 self._submit_lock = False
                 if self._series_active:
                     self._end_series()
                 QMessageBox.warning(
                     self,
                     "Cannot start",
-                    "Select the target class and worksheet before starting.",
+                    "Select the worksheet before starting.",
                 )
                 return
-            mapping = match.mapping
         if not self._conn.host.strip():
             self._submit_lock = False
             self._open_settings()
@@ -2908,12 +2992,11 @@ class MainWindow(QMainWindow):
             worksheet = request.worksheet
         else:
             collection_event = self.event_combo.currentText().strip() if hasattr(self, "event_combo") else ""
-            target_class = mapping.target_class if mapping is not None else (
-                self.class_combo.currentText().strip() if hasattr(self, "class_combo") else ""
-            )
-            worksheet = mapping.worksheet if mapping is not None else (
-                self.sheet_combo.currentText().strip() if hasattr(self, "sheet_combo") else ""
-            )
+            # What the user sees in the boxes wins; the frequency mapping only fills blanks.
+            chosen_class = self.class_combo.currentText().strip() if hasattr(self, "class_combo") else ""
+            chosen_sheet = self.sheet_combo.currentText().strip() if hasattr(self, "sheet_combo") else ""
+            target_class = chosen_class or (mapping.target_class if mapping is not None else "")
+            worksheet = chosen_sheet or (mapping.worksheet if mapping is not None else "")
         record = new_recording(
             host=self._conn.host.strip(),
             start_hz=plan.start_hz,
@@ -3287,21 +3370,24 @@ class MainWindow(QMainWindow):
             if item.target_class == record.target_class and item.worksheet == record.worksheet:
                 mapping = item
                 break
-        if mapping is None and self._catalog.mappings:
+        if mapping is None and self._catalog.mappings and not record.worksheet:
             mapping = self._catalog.mappings[0]
-        if mapping is None:
+        worksheet = record.worksheet or (mapping.worksheet if mapping is not None else "")
+        if not worksheet:
             return
+        start_style = mapping.start_style if mapping is not None else FreqTextStyle("MHz", True)
+        stop_style = mapping.stop_style if mapping is not None else start_style
         local_dir = resolved_download_dir(self._conn.download_dir)
         # The file is saved in the sensor's dated folder (or, by older versions, in the root).
         local = existing_copy(local_dir, entry.path, int(getattr(entry, "size", 0) or 0)) or local_destination(local_dir, entry.path)
         row = ExcelRow(
-            worksheet=record.worksheet or mapping.worksheet,
+            worksheet=worksheet,
             collection_event=record.collection_event or self.event_combo.currentText().strip(),
-            target_class=record.target_class or mapping.target_class,
+            target_class=record.target_class or (mapping.target_class if mapping is not None else ""),
             start_hz=record.start_hz,
             end_hz=record.end_hz,
-            start_style=mapping.start_style,
-            stop_style=mapping.stop_style,
+            start_style=start_style,
+            stop_style=stop_style,
             sensor=workbook_sensor_name(
                 self._sensor_info.model,
                 list(self._catalog.sensor_names),

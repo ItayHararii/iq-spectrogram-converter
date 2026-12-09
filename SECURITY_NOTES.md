@@ -145,9 +145,9 @@ Use these details for the current build:
 Recompute the hash after every rebuild (`Get-FileHash dist\IQ_Spectrogram_Converter.exe -Algorithm SHA256`);
 a new build is a new file to SmartScreen.
 
-CRFS IQ Recorder 1.21.0 (same release process, also unsigned): `CRFS_IQ_Recorder.exe` SHA-256
-9A795397AD72BE24BA2D57C2050906A54A6BC6A72CD1F55D5F1B0130A74AAFCC, `CRFS_IQ_Recorder_Setup.exe` SHA-256
-5AB7FFEE7339E1B44E7638C05DA263DC4CF8ABEA18D9B6004925DD8CF59E79C1.
+CRFS IQ Recorder 1.21.1 (same release process, also unsigned): `CRFS_IQ_Recorder.exe` SHA-256
+8EA44A66F2F3D15565E8A0F786097A624B853C140B3E67F2B65A8419EDBD9A3E, `CRFS_IQ_Recorder_Setup.exe` SHA-256
+8BBD70408E762FBCE39A732BBC4F148066FE972895D67E7A099D61731FBCD33F.
 
 ## What stays out of Git
 

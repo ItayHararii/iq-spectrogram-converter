@@ -619,9 +619,13 @@ def _append_rows_com_impl(win32com_client, path: Path, rows: list[ExcelRow]) -> 
                 except Exception as exc:
                     raise ValueError(f"Workbook has no worksheet named {row.worksheet!r}.") from exc
                 headers = _header_map(sheet)
-                missing = [name for name in REQUIRED_HEADERS if name not in headers]
-                if missing:
-                    raise ValueError(f"Worksheet {row.worksheet!r} is missing columns: {', '.join(missing)}")
+                col = max(headers.values()) if headers else 0
+                for name in [name for name in REQUIRED_HEADERS if name not in headers]:
+                    col += 1
+                    while sheet.Cells(1, col).Value not in (None, ""):
+                        col += 1
+                    sheet.Cells(1, col).Value = name
+                    headers[name] = col
                 columns = max(headers.values())
                 incoming = split_iq_filenames(row.filename) or [row.filename]
                 found = _find_row_with_names(sheet, headers, incoming)
