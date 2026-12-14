@@ -12,6 +12,8 @@ On a PC with Python, double-click `build_exe.bat`. Copy `dist\CRFS_IQ_Recorder.e
 
 The EXE is not stored in Git. Each version is tagged and the EXE is attached to the matching GitHub Release (keep older releases for rollback).
 
+**1.23.5:** click the sensor address to open its site. The saved HTTP sign-in is used.
+
 **1.23.4:** shorter Settings and activity wording.
 
 **1.23.3:** finished manual recordings download on their own. Settings → **Download recordings automatically** is on unless it was saved off (a missing key counts as on), and the Last recording card has no download button. **Merge recording parts** is in Settings too. **Open Excel** on Manual Recording opens the chosen log workbook.

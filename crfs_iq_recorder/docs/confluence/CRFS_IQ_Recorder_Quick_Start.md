@@ -4,10 +4,10 @@ CRFS IQ Recorder is a Windows app for CRFS sensors. It starts an IQ recording, d
 
 ## Download and run
 
-**Version:** 1.23.4
+**Version:** 1.23.5
 **File:** `CRFS_IQ_Recorder.exe` - one file, no Python, no install. `CRFS_IQ_Recorder_Setup.exe` - installer for company-managed PCs (installs to Program Files, Start-menu shortcut). With the installer, keep the default folder: do not install into Documents, Desktop or Pictures - Windows ransomware protection guards those folders and can block the uninstaller there.
 
-> Windows EXE: [CRFS IQ Recorder 1.23.4](https://github.com/ItayHararii/iq-spectrogram-converter/releases/tag/v1.23.4)
+> Windows EXE: [CRFS IQ Recorder 1.23.5](https://github.com/ItayHararii/iq-spectrogram-converter/releases/tag/v1.23.5)
 
 1. Save the exe on this PC (Desktop or a local folder).
 2. Double-click **CRFS_IQ_Recorder.exe**. The window opens in a few seconds; sensor details fill in afterwards.
@@ -28,7 +28,7 @@ Do not put real sensor IPs, logins, or passwords on this page or in screenshots.
 The window has two tabs under one sensor header: **Manual Recording** (one recording or a series) and **Excel Collection** (the rows of a protocol workbook). Only one of them uses the sensor at a time; while one runs or is paused, the other tab's Start is disabled and a line under it says why (for example *Excel Collection is running.*). Switching tabs never interrupts anything. The last tab and the form values come back at the next start; nothing starts by itself.
 
 1. Open **Settings** and enter the sensor IP, HTTP login, and SFTP login.
-2. Check **Model**, **Firmware**, **Serial**, and **Status** in the header. Status should read **Connected**. The same text is shown at the bottom left. The app checks the sensor every 10 seconds. After one missed check the badge turns amber **Reconnecting...**; after two it turns red **Disconnected**. It returns to green **Connected** on its own when the sensor answers. SFTP problems stay in Sensor Files and are not treated as an API disconnect.
+2. Check **Model**, **Firmware**, **Serial**, and **Status** in the header. Click the sensor address to open its site. Status should read **Connected**. The same text is shown at the bottom left. The app checks the sensor every 10 seconds. After one missed check the badge turns amber **Reconnecting...**; after two it turns red **Disconnected**. It returns to green **Connected** on its own when the sensor answers. SFTP problems stay in Sensor Files and are not treated as an API disconnect.
 3. Choose **Start / End** or **Center / Bandwidth** (values in MHz).
 4. Enter **Recording time (s)** and check **Estimate**.
 5. Click **Start Recording**. Only a click (or **Space** after moving to the button with **Tab**) starts a recording; **Enter** in a field never does. Status goes **Sending request…**, then **Recording**, then **Waiting for files** while the app waits for the sensor's files, then **Files ready**. If the sensor finishes but no file appears, the status says so instead of reporting a completed recording. Large recordings stay in **Waiting for files** for a while: 2 s at 60 MHz on a Node 100-18 is about 1 GB, which the sensor needs about a minute to write (longer while other files are downloaded). The app waits until the sensor has finished the file; closing the app earlier makes the sensor cut the file short.

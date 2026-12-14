@@ -660,7 +660,10 @@ class MainWindow(QMainWindow):
         layout.setSpacing(12)
         facts = QHBoxLayout()
         facts.setSpacing(16)
-        self.conn_label = self._sensor_fact(facts, "Sensor")
+        from .sensor_site import SensorAddressLabel
+
+        self.conn_label = self._sensor_fact(facts, "Sensor", SensorAddressLabel())
+        self.conn_label.activated.connect(self._open_sensor_site)
         self.model_value = self._sensor_fact(facts, "Model")
         self.firmware_value = self._sensor_fact(facts, "Firmware")
         self.serial_value = self._sensor_fact(facts, "Serial")
@@ -677,12 +680,13 @@ class MainWindow(QMainWindow):
         column.addWidget(self.storage_note)
         return host
 
-    def _sensor_fact(self, row: QHBoxLayout, label: str) -> QLabel:
+    def _sensor_fact(self, row: QHBoxLayout, label: str, value: QLabel | None = None) -> QLabel:
         box = QVBoxLayout()
         box.setSpacing(1)
         caption = QLabel(label.upper())
         caption.setObjectName("sensorFactLabel")
-        value = QLabel("—")
+        if value is None:
+            value = QLabel("—")
         value.setObjectName("sensorFactValue")
         box.addWidget(caption)
         box.addWidget(value)
@@ -1763,7 +1767,19 @@ class MainWindow(QMainWindow):
         self._set_recording_ui(self._recording_active)
 
     def _sync_connection_label(self) -> None:
-        self.conn_label.setText(self._conn.host or "not set")
+        host = self._conn.host or ""
+        if hasattr(self.conn_label, "set_host"):
+            self.conn_label.set_host(host)
+        else:
+            self.conn_label.setText(host or "not set")
+
+    def _open_sensor_site(self) -> None:
+        from .sensor_site import open_sensor_site
+
+        if open_sensor_site(self._conn):
+            self.log("Opened the sensor site.")
+        else:
+            self.log("Could not open the sensor site.", level="error")
 
     def _set_status_style(self, kind: str) -> None:
         names = {"ok": "badgeOk", "wait": "badgeWait", "bad": "badgeBad", "idle": "badgeIdle"}
