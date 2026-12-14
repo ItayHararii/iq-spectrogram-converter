@@ -126,6 +126,8 @@ DL_VERIFIED = "verified"
 DL_FAILED = "failed"
 
 MAX_DOWNLOADS = 2
+# While a capture runs (or the next one is due) one download at a time reads the sensor's storage.
+MAX_DOWNLOADS_WHILE_CAPTURING = 1
 # A transfer that failed after the connection was made (cut, short, local
 # check) is tried again twice, DOWNLOAD_RETRY_DELAY_S apart. Waiting for the
 # sensor to accept a connection is not a failed attempt: the download worker
@@ -162,13 +164,15 @@ IDLE_RETRIES = 3
 # file was final (247 MB still unwritten) 4.634 s; with a download reading the stick 4.835 s and the file
 # final after 222 s instead of 157 s. So the capture timing does not depend on the unwritten buffer or
 # on concurrent reads; only the write-out (and the next file's finalize) gets slower under reads.
-# Hence: no download starts while a capture is in flight, and the next request waits while a download
-# is transferring. The wait for the sensor's write-out runs alongside the listing and the download
-# (the next request waits for the longer of them, not their sum) and allows about one capture's worth
-# still buffered: max(STORAGE_BACKLOG_LIMIT, the next capture's estimated size). The sensor's RAM then
-# holds at most ~two captures, and the wait stays polled and capped by STORAGE_SETTLE_MAX_S.
+# Hence (1.23.0) captures run back to back like Manual Recording: the next request goes once the
+# previous capture is confirmed, the sensor is idle and the wait has passed. Listing, download and
+# checks of confirmed captures continue in the background, in plan order, with at most
+# MAX_DOWNLOADS_WHILE_CAPTURING download reading the stick while captures continue (MAX_DOWNLOADS
+# when idle). The only storage guard is a cap: the next request waits (polled, capped by
+# STORAGE_SETTLE_MAX_S) while more than max(STORAGE_BACKLOG_CAP, 2 x the next capture's estimated
+# size) is still to be written out, so the sensor's RAM never holds more than ~two captures.
 # The download's remote SHA-256 reads the stick too and stays inside the download (same SSH session).
-STORAGE_BACKLOG_LIMIT = 256 * 1024 * 1024
+STORAGE_BACKLOG_CAP = 1024 * 1024 * 1024
 STORAGE_SETTLE_MAX_S = 180.0
 STORAGE_SETTLE_POLL_S = 2.0
 # A gap between two ticks longer than this means the computer slept or the
@@ -1165,17 +1169,8 @@ class CellularRunner(QObject):
         if self._idle_check_pending:
             return
         if not self._storage_settled and not self._storage_settle_pending:
-            # Started first so it overlaps the listing and the download; its result starts the next task.
-            self._begin_storage_settle(max(STORAGE_BACKLOG_LIMIT, int(planned.estimated_bytes or 0)))
-            return
-        if self._refreshes:
-            # The last capture's downloads are queued once its files are listed again (a few seconds).
-            return
-        reading = self._downloads_reading()
-        if reading:
-            if not self._yield_logged:
-                self._yield_logged = True
-                self._log(f"The next recording waits for {files_text(reading)} to finish downloading (they share the sensor's storage).")
+            # Its result starts the next task; listings and downloads go on in the background.
+            self._begin_storage_settle(max(STORAGE_BACKLOG_CAP, 2 * int(planned.estimated_bytes or 0)))
             return
         if not self._storage_settled:
             return
@@ -1242,7 +1237,7 @@ class CellularRunner(QObject):
             browsing = 0
         return len(names - self._downloads_refused) + browsing
 
-    def _begin_storage_settle(self, limit: int = STORAGE_BACKLOG_LIMIT) -> None:
+    def _begin_storage_settle(self, limit: int = STORAGE_BACKLOG_CAP) -> None:
         """On a worker: wait (bounded) until at most ``limit`` bytes are left for the sensor to write out, then request."""
         if self._storage_settle_pending or self.session is None:
             return
@@ -1973,11 +1968,12 @@ class CellularRunner(QObject):
     def _drain_downloads(self) -> None:
         if self.session is None:
             return
-        if self._capture_in_flight:
-            # The capture has the sensor's storage to itself (see STORAGE_BACKLOG_LIMIT).
-            return
+        capturing = self._capture_in_flight or (
+            self.state in {S_RUNNING, S_WAITING} and self._next_queued() is not None
+        )
+        limit = MAX_DOWNLOADS_WHILE_CAPTURING if capturing else MAX_DOWNLOADS
         now = time.monotonic()
-        while len(self._downloads_active) < MAX_DOWNLOADS:
+        while len(self._downloads_active) < limit:
             index = next(
                 (i for i, entry in enumerate(self._downloads_pending) if self._retry_at.get(id(entry[2]), 0.0) <= now),
                 None,
@@ -3682,8 +3678,6 @@ class CellularRunner(QObject):
             recording = "Checking the sensor is free"
         if self._storage_settle_pending and not recording:
             recording = "Waiting for the sensor to finish writing to its storage"
-        if not recording and not self._capture_in_flight and self.state == S_RUNNING and (self._refreshes or self._downloads_reading()):
-            recording = "Next recording after the downloads that are running"
         if self._preflight_pending and not recording:
             recording = "Checking before the pass: sensor, clock, storage, workbook"
         if self.state == S_WAITING and countdown is not None:

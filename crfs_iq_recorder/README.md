@@ -12,6 +12,8 @@ On a PC with Python, double-click `build_exe.bat`. Copy `dist\CRFS_IQ_Recorder.e
 
 The EXE is not stored in Git. Each version is tagged and the EXE is attached to the matching GitHub Release (keep older releases for rollback).
 
+**1.23.0:** Excel Collection records back to back like Manual Recording; listing, downloads and checks continue in the background (one download while recording, two when idle), and the next request waits only while the sensor has more than about two captures still to write out.
+
 **1.22.0:** faster Excel Collection rows: the sensor write-out wait overlaps the download, allows about one capture still buffered, and the re-listing settle is 2 s instead of 5 s.
 
 **1.21.1:** the Manual Recording Excel log accepts `.xlsx` as well as `.xlsm`, lists every visible worksheet to log into (remembered per workbook), and allows a typed target class.
@@ -152,7 +154,7 @@ A successful HTTP response means the request was accepted. It does not prove the
 
 "Finished" ends the radio capture, not the file: the sensor then writes the samples to its disk, and if the client disconnects before that is done it ends the task and closes the file at what it has written (a valid WAVE that is simply shorter). Since 1.17.0 the app keeps the stream open until the sensor has finished every file (real sizes and the CRFS metadata in its header). A 2 s recording at 60 MHz on a Node 100-18 is about 1 GB and took over a minute to write while other files were being downloaded.
 
-Since 1.18.0 an Excel Collection lets recordings and downloads take turns on the sensor's disk: no download starts during a recording, and the next request waits for running downloads and until the sensor has written the previous recording out of its memory (`docs/CELLULAR_COLLECTION.md`, 1.18.0).
+Since 1.18.0 an Excel Collection lets recordings and downloads take turns on the sensor's disk: no download starts during a recording, and the next request waits for running downloads and until the sensor has written the previous recording out of its memory (`docs/CELLULAR_COLLECTION.md`, 1.18.0). Since 1.23.0 recordings no longer wait for downloads (see the 1.23.0 note above).
 
 Estimated size uses `61.051 * (bandwidth_Hz / 10_000_000) * recording_seconds` MB. That number is an estimate for the whole capture. The file list shows each part's size separately.
 
