@@ -1,7 +1,7 @@
 # Security notes - IQ Spectrogram Converter
 
 Why Windows warns when the EXE is opened, what was checked, what was changed,
-and what is still needed. Written for release 1.4.0; hash and version updated for 1.10.3 (3 December 2026; still unsigned - no certificate on the build PC).
+and what is still needed. Written for release 1.4.0; hash and version updated for 1.10.4 (14 December 2026; still unsigned - no certificate on the build PC).
 
 ## Why Windows shows a warning
 
@@ -135,19 +135,19 @@ Use these details for the current build:
 | --- | --- |
 | Product name | IQ Spectrogram Converter |
 | Publisher / company | Sensorz |
-| Version | 1.10.3 |
+| Version | 1.10.4 |
 | File name | IQ_Spectrogram_Converter.exe |
-| Size | 83,218,467 bytes (79 MB) |
-| SHA-256 | 20667AB92A0BB58B0E04522A21D27B1AF5FE56EE0DEBD4BE27884B95FBD4DEE5 |
+| Size | 83,217,751 bytes (79 MB) |
+| SHA-256 | B4F74E6B53DA956363E9866CF6DD23624866D86C5229285BACB169ABD2D3F63A |
 | Build tool | PyInstaller 6.22.0, Python 3.13.14, one-file, windowed, no UPX |
 | What it does | Reads an IQ recording (WAVE, XDAT, NCP, HDF5, SigMF or raw IQ), computes an STFT, writes a PNG spectrogram. Reads (never writes) the IQ Recorder's manifest and history files to label the requested frequency range. With automatic updates on (off by default), it reads this repository's public release list from api.github.com once a day and downloads signed releases from github.com; otherwise no network access. No installer, no registry changes. Settings are stored in a JSON file next to the EXE; a matplotlib cache and the update files under %LOCALAPPDATA%\IQ Spectrogram Converter. |
 
 Recompute the hash after every rebuild (`Get-FileHash dist\IQ_Spectrogram_Converter.exe -Algorithm SHA256`);
 a new build is a new file to SmartScreen.
 
-CRFS IQ Recorder 1.23.3 (same release process, also unsigned): `CRFS_IQ_Recorder.exe` SHA-256
-65990249736F09463BD0C3A46210965D16586696E8EDE8EBA8E96BF916CA46AD, `CRFS_IQ_Recorder_Setup.exe` SHA-256
-95719E87EF33E9D485E8E66081A303DF384CE9BB7DA2282C5CF76A28A5FAD92D.
+CRFS IQ Recorder 1.23.4 (same release process, also unsigned): `CRFS_IQ_Recorder.exe` SHA-256
+13ABBDC13134CB1FDD8F21E43B9A0B065F4DEF59A28EC8633AB5E84D4322DA7B, `CRFS_IQ_Recorder_Setup.exe` SHA-256
+4D78850B5F27E6551DAD4D93FB319F0F7924905080505A936E71C3C5BE013FAB.
 
 ## What stays out of Git
 

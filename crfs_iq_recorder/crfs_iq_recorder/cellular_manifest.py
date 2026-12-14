@@ -430,7 +430,7 @@ def build_handover(
                     formats = sorted({str(f.get("container") or "") for f in quality.get("files") or [] if f.get("container")})
                     label = ", ".join(formats) or _or_unknown(campaign.get("recording_format"))
                     not_inspected.append(
-                        f"{item['label']} in {rid}: {label} — sizes and SHA-256 verified by the download; "
+                        f"{item['label']} in {rid}: {label} — file size checked on download; "
                         "sample content, duration and previews are checked for WAVE recordings only."
                     )
             elif status in {"unknown", "uncertain", "submitting", "recording", "sensor_finished"}:
@@ -484,7 +484,7 @@ def build_handover(
         "quality_warnings": warnings,
         "content_not_inspected": not_inspected,
         "transfer_note": (
-            "Original recordings stay on the sensor until their local copies are verified (size and SHA-256); "
+            "Original recordings stay on the sensor until their local copies are checked; "
             "nothing is uploaded or deleted automatically."
         ),
     }

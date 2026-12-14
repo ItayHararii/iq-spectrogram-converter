@@ -715,8 +715,7 @@ def connect_sftp(
         except paramiko.AuthenticationException as exc:
             _close_ssh_client(client)
             raise SftpError(
-                "SFTP login failed. CRFS SSH uses a different account from HTTP. "
-                "Open Settings and check the SFTP username and password."
+                "Could not sign in to the sensor's files. Check the SFTP username and password in Settings."
             ) from exc
         except paramiko.SSHException as exc:
             message = str(exc).lower()

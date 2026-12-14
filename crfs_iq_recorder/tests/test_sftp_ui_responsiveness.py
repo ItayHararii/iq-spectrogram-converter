@@ -338,7 +338,7 @@ def test_list_failure_does_not_open_a_popup(qapp, monkeypatch):
         # The window's own listing fails first (the test guard refuses SFTP); wait for that so
         # its queued failure cannot overwrite the one under test.
         deadline = time.time() + 5
-        while time.time() < deadline and window.status.text() != "SFTP error.":
+        while time.time() < deadline and window.status.text() != "Could not read the sensor's files.":
             qapp.processEvents()
             time.sleep(0.01)
         window._on_failed("SFTP connection failed: timed out")
@@ -347,7 +347,7 @@ def test_list_failure_does_not_open_a_popup(qapp, monkeypatch):
         text = window.empty_page.text()
         assert "Could not list files" in text
         assert "timed out" in text
-        assert window.status.text() == "SFTP error."
+        assert window.status.text() == "Could not read the sensor's files."
     finally:
         window.close()
         qapp.processEvents()

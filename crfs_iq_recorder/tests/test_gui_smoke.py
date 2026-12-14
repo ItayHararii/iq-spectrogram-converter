@@ -757,7 +757,10 @@ def test_settings_dialog_shows_and_returns_download_folder(qapp, tmp_path):
         from PySide6.QtWidgets import QLabel
 
         notes = [label.text() for label in dialog.findChildren(QLabel)]
-        assert any("Last recording card has no download button" in text for text in notes)
+        assert not any("download button" in text.casefold() for text in notes)
+        assert not any(text.startswith("On:") for text in notes)
+        assert dialog.auto_download_check.toolTip() == ""
+        assert dialog.merge_check.toolTip() == "Join a recording's parts into one file. The original parts are kept."
         assert dialog.merge_check.text() == "Merge recording parts"
         assert dialog.merge_check.isChecked() is False
         dialog.auto_download_check.setChecked(False)

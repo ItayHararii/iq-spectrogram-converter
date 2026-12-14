@@ -270,8 +270,7 @@ class UpdatesSection(QWidget):
         layout.addWidget(self.version_label)
         self.auto_check = QCheckBox("Automatic updates")
         self.auto_check.setToolTip(
-            "Look for a new version shortly after start and once a day, download it, and install it when you close "
-            "the app (never during a recording, collection, download or conversion)."
+            "Installs a new version when you close the app, after recording and downloads finish."
         )
         self.auto_check.setChecked(controller.auto)
         self.auto_check.toggled.connect(controller.set_auto)

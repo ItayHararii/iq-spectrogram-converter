@@ -430,7 +430,7 @@ def test_a_workbook_that_cannot_be_read_keeps_the_stored_import_and_queues_resul
         assert panel.imported is not None and panel._current_sheet() == "Cellular Protocol"
         assert panel.import_label.text() == (
             "Protocol.xlsx cannot be opened right now. Is it open in another program? "
-            "Using the 2 rows imported earlier; results are queued."
+            "Using the 2 rows imported earlier."
         )
         from crfs_iq_recorder import diagnostic_log
 

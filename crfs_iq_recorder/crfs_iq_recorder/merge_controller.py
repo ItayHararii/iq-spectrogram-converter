@@ -205,7 +205,8 @@ class MergeController(QObject):
             for item in dropped:
                 self._seen.discard(item.group_key)
             if dropped:
-                self.log.emit(f"Dropped {len(dropped)} queued automatic merge(s).", "info")
+                count = len(dropped)
+                self.log.emit(f"Stopped {count} automatic {'merge' if count == 1 else 'merges'}.", "info")
 
     def already_merged(self, group_key: str, paths: list[Path]) -> Path | None:
         return self._registry.find(group_key, paths)
@@ -257,10 +258,7 @@ class MergeController(QObject):
         request = MergeRequest(group_key=group_key, stem=stem, paths=list(paths), folder=Path(folder), auto=auto)
         self._seen.add(group_key)
         self._queue.append(request)
-        self.log.emit(
-            f"{'Auto-merge' if auto else 'Merge'} queued for {stem} ({len(paths)} parts).",
-            "info",
-        )
+        self.log.emit(f"Will merge {stem} ({len(paths)} parts).", "info")
         self._pump()
         return None
 
@@ -269,7 +267,8 @@ class MergeController(QObject):
         for item in self._queue:
             self._seen.discard(item.group_key)
         if self._queue:
-            self.log.emit(f"Dropped {len(self._queue)} queued merge(s).", "info")
+            count = len(self._queue)
+            self.log.emit(f"Stopped {count} {'merge' if count == 1 else 'merges'}.", "info")
         self._queue.clear()
         if self._active is not None:
             _thread, job, request = self._active

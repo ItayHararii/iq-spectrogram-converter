@@ -419,7 +419,7 @@ def test_download_without_a_sensor_checksum_is_verified_by_size_and_structure_on
     item = state.files[0]
     assert item["verification"] == {V_SIZE: V_OK, V_STRUCTURE: V_OK, V_CHECKSUM: V_NA}
     assert item["verified_text"] == "size verified, structure verified, checksum not available from the sensor"
-    assert item["sha256"] and not item.get("remote_sha256") and "no checksum" in item["sha256_note"]
+    assert item["sha256"] and not item.get("remote_sha256") and item["sha256_note"] == "No checksum from the sensor to compare with."
 
 
 def test_checksum_mismatch_is_not_a_verified_copy_and_is_downloaded_again(qapp, tmp_path: Path, monkeypatch):

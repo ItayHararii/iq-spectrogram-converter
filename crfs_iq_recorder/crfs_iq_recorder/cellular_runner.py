@@ -1823,7 +1823,7 @@ class CellularRunner(QObject):
                 text += f" Downloads: {pending} waiting."
             queued = self._workbook_queue.pending_count() if self._workbook_queue is not None else 0
             if queued:
-                text += " Excel update pending."
+                text += " Excel not saved yet."
             self._log(text)
             self._write_handover()
         self._save()
@@ -2491,7 +2491,7 @@ class CellularRunner(QObject):
                             diag("checksum_mismatch", name, local=digest, remote=remote)
                             self._set_aside_unverified(item)
                             item["remote_sha256"] = ""
-                            self._transfer_failed(state, item, f"SHA-256 differs: local {digest[:12]}…, sensor {remote[:12]}…")
+                            self._transfer_failed(state, item, "Downloaded file does not match the sensor.")
                             return
                         if digest:
                             item["sha256"] = digest
@@ -2499,10 +2499,7 @@ class CellularRunner(QObject):
                                 stages[V_CHECKSUM] = V_OK
                             else:
                                 stages[V_CHECKSUM] = V_NA
-                                item["sha256_note"] = (
-                                    "local SHA-256 recorded; no checksum from the sensor to compare with "
-                                    f"({item.get('remote_sha256_note') or 'the sensor API exposes none'})"
-                                )
+                                item["sha256_note"] = "No checksum from the sensor to compare with."
                             item["download_status"] = DL_VERIFIED
                             item["verification"] = stages
                             item["verified_text"] = verification_text(stages)
@@ -2718,7 +2715,7 @@ class CellularRunner(QObject):
                     # Excel is free (the status line shows "Waiting for Excel").
                     state.notes.append(f"Excel deferred: {exc}")
                     diag("excel_deferred", str(exc))
-                    self._log(_excel_wait_line(exc, "The row stays queued."))
+                    self._log(_excel_wait_line(exc, "The row will be saved when Excel is free."))
                 self._excel_retry.add(key)
                 self._excel_retry_at = time.monotonic()
                 return
@@ -2897,7 +2894,7 @@ class CellularRunner(QObject):
                     self._workbook_status = "busy"
                     self._workbook_note = report.busy
                     if not self._workbook_busy_logged:
-                        self._log(_excel_wait_line(report.busy, "Results stay queued."))
+                        self._log(_excel_wait_line(report.busy, "Results will be saved when Excel is free."))
                         self._workbook_busy_logged = True
                     self._workbook_not_before = time.monotonic() + WORKBOOK_BUSY_RETRY_S
                     QTimer.singleShot(int(WORKBOOK_BUSY_RETRY_S * 1000) + 50, self, self._flush_workbook)

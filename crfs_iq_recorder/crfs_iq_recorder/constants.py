@@ -74,62 +74,37 @@ RECORDING_FORMATS: tuple[RecordingFormatInfo, ...] = (
         identifier="WAVE",
         emp_verified=True,
         short_label="WAVE",
-        tooltip=(
-            "Verified EMP recording_format identifier. "
-            "RIFF/WAVE IQ is typically 16-bit stereo PCM (I/Q). "
-            "Standard WAV metadata is limited (sample rate, sample count); "
-            "WAV-E is a different Site/DeepView export and is not sent."
-        ),
+        tooltip="",
     ),
     RecordingFormatInfo(
         identifier="XDAT",
         emp_verified=True,
         short_label="XDAT",
-        tooltip=(
-            "Verified EMP recording_format identifier (internal Sensorz EMP mapping). "
-            "Also used as an RFeye Site snippet / DeepView export format. "
-            "Sample layout for EMP XDAT is not published in public CRFS docs."
-        ),
+        tooltip="",
     ),
     RecordingFormatInfo(
         identifier="NCP",
         emp_verified=True,
         short_label="NCP",
-        tooltip=(
-            "Verified EMP recording_format identifier (internal Sensorz EMP mapping). "
-            "NCP is CRFS Node Control Protocol; DeepView lists NCP among exports. "
-            "On-disk layout for EMP NCP recordings is not published publicly."
-        ),
+        tooltip="",
     ),
     RecordingFormatInfo(
         identifier="HDF5",
         emp_verified=True,
         short_label="HDF5",
-        tooltip=(
-            "Verified EMP recording_format identifier (internal Sensorz EMP mapping). "
-            "Also an RFeye Site snippet / DeepView export format."
-        ),
+        tooltip="",
     ),
     RecordingFormatInfo(
         identifier="BIN",
         emp_verified=False,
         short_label="BIN (unverified)",
-        tooltip=(
-            "Requested identifier - not present in the documented EMP enum "
-            "(WAVE, XDAT, NCP, HDF5) or public CRFS format lists. "
-            "The sensor may reject this value. This is not a file-extension conversion."
-        ),
+        tooltip="",
     ),
     RecordingFormatInfo(
         identifier="JSON",
         emp_verified=False,
         short_label="JSON (unverified IQ format)",
-        tooltip=(
-            "Requested identifier - not a verified EMP IQ sample format. "
-            "CRFS uses JSON for REST APIs and configuration files. "
-            "Preset export and request preview JSON are separate from this field. "
-            "Do not treat a .json extension as format conversion."
-        ),
+        tooltip="",
     ),
 )
 

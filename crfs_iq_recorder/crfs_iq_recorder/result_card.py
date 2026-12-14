@@ -49,13 +49,10 @@ class ResultCard(QFrame):
         layout.addLayout(head)
 
         self.facts = QLabel("")
-        self.facts.setToolTip("Files, measured duration and size read from the downloaded or listed files; \"unknown\" when not read.")
         self.coverage = QLabel("")
         self.coverage.setObjectName("warn")
-        self.coverage.setToolTip("The range CRFS stored in the file differs from the requested range in the title.")
         self.states = QLabel("")
         self.states.setObjectName("muted")
-        self.states.setToolTip("Recording, download and Excel are reported separately; a slow download never means the recording is still running.")
         for label in (self.facts, self.coverage, self.states):
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)

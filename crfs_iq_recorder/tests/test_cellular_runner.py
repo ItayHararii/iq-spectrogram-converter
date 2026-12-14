@@ -1513,7 +1513,7 @@ def test_pending_workbook_results_survive_a_restart_and_a_locked_file(qapp, tmp_
     assert runner.workbook_pending() == 1
     status = runner.status()
     assert status["workbook_pending"] == 1 and status["workbook_status"] == "busy"
-    assert "Waiting for Excel: protocol.xlsx is open in another program. Results stay queued." in logs
+    assert "Waiting for Excel: protocol.xlsx is open in another program. Results will be saved when Excel is free." in logs
     assert load_workbook(workbook)["Cellular Protocol"]["G2"].value is None
     runner.shutdown()
     # Restart with the workbook free: the queued result is written, once.

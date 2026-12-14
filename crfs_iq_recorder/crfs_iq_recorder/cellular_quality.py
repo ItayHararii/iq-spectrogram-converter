@@ -395,7 +395,7 @@ def validate_capture(
         formats = ", ".join(sorted({f.container for f in unchecked}))
         result.notes.append(
             f"Recording format {formats}: sample checks, duration measurement and previews apply to WAVE "
-            "and XDAT (with .xhdr) recordings only. File sizes and SHA-256 checksums were verified by the download."
+            "and XDAT (with .xhdr) recordings only. The download already checked each file's size."
         )
     for f in files:
         total += f.duration_s
@@ -911,7 +911,7 @@ def pre_run_checks(
         needed_local = estimate + int(local_reserve_bytes)
         line = (
             f"{format_bytes(free_local)} free at {local_dir}; one pass downloads about {format_bytes(estimate)} (estimate) "
-            f"plus a {format_bytes(int(local_reserve_bytes))} reserve. Temporary .part files are written in the same folder."
+            f"plus a {format_bytes(int(local_reserve_bytes))} reserve. Temporary files are written in the same folder."
         )
         if free_local < needed_local:
             checks.append(Check("local_storage", LEVEL_ERROR, "Not enough local space for a complete pass. " + line + " Nothing is deleted automatically."))
@@ -932,10 +932,10 @@ def pre_run_checks(
         if state == "missing":
             level = LEVEL_WARNING if protocol_loaded else LEVEL_ERROR
             text = f"Protocol workbook {name} not found{sheet}."
-            text += " The plan is loaded; Excel updates wait in the queue until the file is back." if protocol_loaded else " Load it first."
+            text += " The plan is loaded. Excel updates will be saved when the file is back." if protocol_loaded else " Load it first."
             checks.append(Check("workbook", level, text))
         elif state == "busy":
-            checks.append(Check("workbook", LEVEL_WARNING, f"Excel is busy (a cell being edited or a dialog open); updates to {name}{sheet} are queued and written when Excel is free."))
+            checks.append(Check("workbook", LEVEL_WARNING, f"Excel is busy (a cell being edited or a dialog open). Updates to {name}{sheet} will be saved when Excel is free."))
         elif state == "open":
             checks.append(Check("workbook", LEVEL_OK, f"{name}{sheet} is open in Excel; results are written into the open workbook."))
         else:

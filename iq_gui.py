@@ -83,7 +83,7 @@ except Exception:
     _HAS_DND = False
 
 
-__version__ = "1.10.3"
+__version__ = "1.10.4"
 # Converts IQ recordings from any sensor that writes these formats (same Sensorz look as the IQ Recorder).
 APP_NAME = "IQ Spectrogram Converter"
 COMPANY_NAME = "Sensorz"
@@ -161,16 +161,8 @@ STATUS_SAVED = "Image saved"
 STATUS_CANCELLED = "Cancelled"
 STATUS_FAILED = "Conversion failed"
 RBW_TOOLTIP = "Lower values show finer frequency detail. Higher values process faster."
-RANGE_MARKERS_TOOLTIP = (
-    "Mark the requested recording range (dashed lines) and the sensor-reported range (dotted lines) "
-    "on the spectrum and the spectrogram. The frequency axis shows absolute RF when the file gives its "
-    "centre frequency. Only labels and lines change; the spectrum and spectrogram values do not."
-)
-RECORDER_HISTORY_TOOLTIP = (
-    "Where the requested start/end frequencies come from when there is no Recorder manifest "
-    "(.cellular.json) beside the recording: the IQ Recorder's recording history file. Leave blank to use "
-    f"the {iq_metadata.HISTORY_ENV} environment variable or this PC's Recorder. The file is only read."
-)
+RANGE_MARKERS_TOOLTIP = "Show the requested range and the range the sensor reported."
+RECORDER_HISTORY_TOOLTIP = "Past recordings, used for the requested frequency range when the file has none."
 
 
 def parse_drop_paths(data):
@@ -1207,36 +1199,24 @@ class IQConverterGUI(_TkBase):
         self._set_widget_tooltip(rbw_label, RBW_TOOLTIP)
         self._set_widget_tooltip(self.rbw_entry, RBW_TOOLTIP)
         self._set_widget_tooltip(self.rbw_segments, RBW_TOOLTIP)
-        self._set_widget_tooltip(custom_label, "Type any RBW in Hz; a matching preset lights up.")
-        self._set_widget_tooltip(cmap_label, "Color mapping for the spectrogram.")
-        self._set_widget_tooltip(self.cmap_combo, "Color mapping for the spectrogram.")
+        self._set_widget_tooltip(custom_label, "Type any RBW in Hz. A matching preset is selected.")
         self._set_widget_tooltip(
             self.freq_smooth_check, "Smooths neighbouring frequency bins for a cleaner look."
         )
         self._set_widget_tooltip(
             self.db_auto_check, "Fit the colour scale to this recording automatically."
         )
-        self._set_widget_tooltip(db_min_label, "Lower end of the colour scale, in dB.")
-        self._set_widget_tooltip(db_max_label, "Upper end of the colour scale, in dB.")
-        self._set_widget_tooltip(self.db_vmin_entry, "Lower end of the colour scale, in dB.")
-        self._set_widget_tooltip(self.db_vmax_entry, "Upper end of the colour scale, in dB.")
         self._set_widget_tooltip(
-            self.open_check, "Open the PNG in the default viewer when conversion finishes."
+            self.open_check, "Open the image when conversion finishes."
         )
         self._set_widget_tooltip(self.range_markers_check, RANGE_MARKERS_TOOLTIP)
         for widget in (history_label, self.history_entry, self.browse_history_btn):
             self._set_widget_tooltip(widget, RECORDER_HISTORY_TOOLTIP)
-        self._set_widget_tooltip(self.settings_btn, "Display options (colormap, dB scale, range markers) and updates.")
+        self._set_widget_tooltip(self.settings_btn, "Settings")
         self._set_widget_tooltip(self.browse_input_btn, "Choose one recording, or a folder to convert every recording in it.")
         self._set_widget_tooltip(self.theme_btn, theme_toggle_tooltip())
 
-        ready = (
-            f"Ready. Choose an IQ recording ({iq_formats.FORMATS_TEXT}; a WAVE is stereo, I left and Q right) "
-            "or a folder of recordings. Enter converts."
-        )
-        if _HAS_DND:
-            ready += " You can also drop a recording or a folder onto this window."
-        self._append_log(ready)
+        self._append_log("Ready.")
         self._apply_db_entry_state()
         self._sync_preset_highlight()
 
@@ -1295,17 +1275,18 @@ class IQConverterGUI(_TkBase):
         outer.pack(fill="both", expand=True)
         sections = []
         for title, hint in (
-            ("Display", "Colormap, dB scale, frequency range markers, and what happens after a conversion."),
-            ("Raw IQ files", "Raw files (.cfile, .cf32, .cs16, .cs8, .cu8, ...) have no header: enter what they hold."),
-            ("Folders", "How a folder of recordings is converted."),
-            ("Updates", "New versions of the IQ Spectrogram Converter from its GitHub releases."),
+            ("Display", ""),
+            ("Raw IQ files", "These files have no header. Enter the sample rate and type."),
+            ("Folders", ""),
+            ("Updates", ""),
         ):
             card = self._make_card(outer)
             card.pack(fill="x", pady=(0, s(self, 10)))
             inner = ttk.Frame(card, style="Surface.TFrame", padding=(s(self, 16), s(self, 12)))
             inner.pack(fill="x")
             ttk.Label(inner, text=title, style="SectionTitle.TLabel").pack(anchor="w")
-            ttk.Label(inner, text=hint, style="Muted.TLabel").pack(anchor="w")
+            if hint:
+                ttk.Label(inner, text=hint, style="Muted.TLabel").pack(anchor="w")
             sections.append(inner)
         self._settings_display, raw_section, folder_section, self._settings_updates = sections
         self._build_raw_settings(raw_section)
@@ -1443,8 +1424,7 @@ class IQConverterGUI(_TkBase):
         self.update_status_label.pack(anchor="w", pady=(s(self, 6), 0))
         self._set_widget_tooltip(
             self.auto_update_check,
-            "Look for a new version shortly after start and once a day, download it, and install it when you close "
-            "the app (never during a conversion).",
+            "Installs a new version when you close the app, after a conversion finishes.",
         )
         if not self._updater.supported:
             self.auto_update_check.configure(state="disabled")

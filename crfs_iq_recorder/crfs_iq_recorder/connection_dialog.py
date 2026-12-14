@@ -86,10 +86,6 @@ class ConnectionDialog(QDialog):
         form_l.addLayout(http)
 
         form_l.addWidget(self._section("Files on the sensor"))
-        note = QLabel("SFTP browses recordings on the sensor. SSH login differs from HTTP.")
-        note.setObjectName("muted")
-        note.setWordWrap(True)
-        form_l.addWidget(note)
         sftp = QFormLayout()
         sftp.setHorizontalSpacing(14)
         sftp.setVerticalSpacing(8)
@@ -126,25 +122,9 @@ class ConnectionDialog(QDialog):
         form_l.addWidget(self._section("Recordings"))
         self.auto_download_check = QCheckBox("Download recordings automatically")
         self.auto_download_check.setChecked(bool(state.auto_download))
-        self.auto_download_check.setToolTip(
-            "On: each finished manual recording is copied into the download folder, "
-            "and the Last recording card has no download button."
-        )
         form_l.addWidget(self.auto_download_check)
-        auto_note = QLabel(
-            "On: each finished manual recording is copied into the download folder, "
-            "and the Last recording card has no download button."
-        )
-        auto_note.setObjectName("muted")
-        auto_note.setWordWrap(True)
-        form_l.addWidget(auto_note)
         self.merge_check = QCheckBox("Merge recording parts")
-        self.merge_check.setToolTip(
-            "The sensor splits a recording into numbered WAVE parts (500 MB each on this Node).\n"
-            "When on, the parts of a recording are joined into one <name>_merged.wav next to\n"
-            "them as soon as all of them have been downloaded. The original parts are kept.\n"
-            "Off: nothing changes; a selected recording can still be merged from Sensor Files."
-        )
+        self.merge_check.setToolTip("Join a recording's parts into one file. The original parts are kept.")
         self.merge_check.setChecked(bool(state.merge_parts))
         form_l.addWidget(self.merge_check)
 

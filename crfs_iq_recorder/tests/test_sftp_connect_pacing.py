@@ -158,7 +158,7 @@ def test_a_refused_connection_can_be_retried_and_a_wrong_password_is_not_a_conne
     paramiko_failing["error"] = paramiko_failing["auth_error"]("bad password")
     with pytest.raises(SftpError) as login:
         connect_sftp("sensor", 22, "u", "p", timeout_s=1.0)
-    assert not isinstance(login.value, SftpConnectError) and "login failed" in str(login.value)
+    assert not isinstance(login.value, SftpConnectError) and "Could not sign in" in str(login.value)
     paramiko_failing["error"] = None
     assert connect_sftp("sensor", 22, "u", "p", timeout_s=1.0) is not None
 

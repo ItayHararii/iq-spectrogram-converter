@@ -178,7 +178,7 @@ def test_auto_merge_runs_once_after_all_parts_are_downloaded(qapp, tmp_path):
         assert result.output.read_bytes()[info.data_offset:info.data_offset + info.data_size] == payload
         assert read_sidecar(result.output)["continuity"] == "verified"
         log = window.log_edit.toPlainText()
-        assert "Auto-merge queued for file_063929 (3 parts)." in log
+        assert "Will merge file_063929 (3 parts)." in log
         assert "Merged file_063929: file_063929_merged.wav, " in log and "Originals kept." in log
         assert window.merge_status.text().startswith("Merged file_063929 into file_063929_merged.wav")
         assert window.merge_cancel_btn.isHidden() and window.merge_progress.isHidden()
@@ -258,7 +258,7 @@ def test_toggle_off_leaves_downloads_alone_and_manual_merge_fetches_missing_part
         assert merged[0].output == downloads / "file_063929_merged.wav" and merged[0].frames == 600
         log = window.log_edit.toPlainText()
         assert "downloading 1 missing part(s) first" in log
-        assert "Merge queued for file_063929 (3 parts)." in log
+        assert "Will merge file_063929 (3 parts)." in log
         assert window._merge.enabled is False, "a manual merge does not switch automatic merging on"
 
         # Manual merge again with everything local: the dialog shows the verified figures,
@@ -267,8 +267,9 @@ def test_toggle_off_leaves_downloads_alone_and_manual_merge_fetches_missing_part
         _select_group(win, "file_063929")
         win._merge_selected()
         assert "Verified duration: 0.600 s (600 samples)" in shown[0]
-        assert "file_063929_merged (2).wav" in shown[0] and "RIFF" in shown[0]
-        assert "verified from the sensor's time stamps" in shown[0]
+        assert "file_063929_merged (2).wav" in shown[0]
+        assert "RIFF" not in shown[0]
+        assert "The parts line up in time." in shown[0]
         assert _wait(qapp, lambda: len(merged) == 2, 15.0), window.log_edit.toPlainText()
         assert merged[1].output == downloads / "file_063929_merged (2).wav"
         assert (downloads / "file_063929_merged.wav").exists()

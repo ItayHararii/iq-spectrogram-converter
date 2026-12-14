@@ -118,7 +118,7 @@ def test_turning_the_toggle_off_drops_queued_auto_merges_but_keeps_manual_ones(q
     assert controller.request("b", "file_000002", b, tmp_path / "b", auto=True) is None  # queued auto
     assert controller.request("c", "file_000003", c, tmp_path / "c", auto=False) is None  # queued manual
     controller.set_enabled(False)
-    assert any("Dropped 1 queued automatic merge(s)." in m for _l, m in events["log"])
+    assert any("Stopped 1 automatic merge." in m for _l, m in events["log"])
     gate.set()
     assert _spin(qapp, lambda: not controller.is_busy(), 15.0)
     done = sorted(s for s, _r in events["merged"])

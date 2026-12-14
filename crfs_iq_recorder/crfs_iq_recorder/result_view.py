@@ -44,7 +44,7 @@ RECORDING_STATES = {
 }
 
 ON_SENSOR = "On the sensor"
-DOWNLOAD_QUEUED = "Download queued"
+DOWNLOAD_QUEUED = "Waiting to download"
 DOWNLOADING = "Downloading"
 SAVED_LOCALLY = "Download saved"
 DOWNLOAD_FAILED = "Download failed"
@@ -53,7 +53,7 @@ LOCAL_MISSING = "Local copy missing"
 DOWNLOAD_REQUIRED = "Download required."
 
 EXCEL_UPDATED = "Excel updated"
-EXCEL_PENDING = "Excel update pending"
+EXCEL_PENDING = "Excel not saved yet"
 EXCEL_FAILED = "Excel update failed"
 
 
@@ -244,7 +244,7 @@ def view_from_summary(
 
 
 def transfer_state(files: list[dict[str, Any]]) -> str:
-    """'Downloading 1 of 2' / 'Download saved' / 'Download failed' / 'Download queued' / 'On the sensor'."""
+    """'Downloading 1 of 2' / 'Download saved' / 'Download failed' / 'Waiting to download' / 'On the sensor'."""
     if not files:
         return ""
     statuses = [str(item.get("download_status") or "") for item in files]

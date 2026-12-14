@@ -120,7 +120,7 @@ def test_transfer_state_follows_the_task_files():
     assert transfer_state([{"download_status": "verified"}, {"download_status": "verified"}]) == SAVED_LOCALLY
     assert transfer_state([{"download_status": "verified"}, {"download_status": "downloading"}]) == "Downloading 1 of 2"
     assert transfer_state([{"download_status": "present"}]) == "Downloading"
-    assert transfer_state([{"download_status": "pending"}]) == "Download queued"
+    assert transfer_state([{"download_status": "pending"}]) == "Waiting to download"
     assert transfer_state([{"download_status": "verified"}, {"download_status": "failed"}]) == DOWNLOAD_FAILED
     assert transfer_state([{"download_status": "not_requested"}]) == ON_SENSOR
 
@@ -135,8 +135,8 @@ def test_task_view_keeps_recording_transfer_and_excel_apart(tmp_path):
         attempts=2,
     )
     view = view_from_task(state, title="Row 1 of 1: 3500-3600 MHz", bandwidth_hz=100 * MHZ, centre_hz=3550 * MHZ,
-                          seconds=2.0, excel_state="Excel update pending")
-    assert view.states_text == "Recording complete · Download saved · Excel update pending"
+                          seconds=2.0, excel_state="Excel not saved yet")
+    assert view.states_text == "Recording complete · Download saved · Excel not saved yet"
     assert view.local_paths == [str(local)] and view.attempt == 2
     rejected = SimpleNamespace(summary={}, files=[], result="failed", attempts=1)
     view = view_from_task(rejected, title="Row 1 of 1", bandwidth_hz=100 * MHZ, centre_hz=3550 * MHZ, seconds=2.0)

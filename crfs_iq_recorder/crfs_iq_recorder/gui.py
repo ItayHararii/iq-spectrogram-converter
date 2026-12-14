@@ -811,7 +811,8 @@ class MainWindow(QMainWindow):
         self.format_combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         for item in VERIFIED_RECORDING_FORMATS:
             self.format_combo.addItem(item.short_label, item.identifier)
-            self.format_combo.setItemData(self.format_combo.count() - 1, item.tooltip, Qt.ItemDataRole.ToolTipRole)
+            if item.tooltip:
+                self.format_combo.setItemData(self.format_combo.count() - 1, item.tooltip, Qt.ItemDataRole.ToolTipRole)
         index = self.format_combo.findData(self._conn.recording_format or DEFAULT_RECORDING_FORMAT)
         self.format_combo.setCurrentIndex(index if index >= 0 else 0)
         apply_combo_popup_palette(self.format_combo, dark=False)
@@ -1008,11 +1009,6 @@ class MainWindow(QMainWindow):
         layout.setSpacing(10)
 
         self.excel_check = QCheckBox("Log each recording to an Excel workbook")
-        self.excel_check.setToolTip(
-            "Adds a row per recording to the chosen worksheet of your .xlsx or .xlsm log.\n"
-            "Missing log columns are added to the sheet's first row.\n"
-            "This is not the protocol workbook of the Excel Collection tab."
-        )
         self.excel_check.setChecked(bool(self._conn.excel_enabled))
         self.excel_check.toggled.connect(self._on_excel_toggled)
         layout.addWidget(self.excel_check)
@@ -1032,7 +1028,7 @@ class MainWindow(QMainWindow):
         self.workbook_edit.setPlaceholderText("Choose a .xlsx or .xlsm workbook")
         if self._conn.excel_workbook:
             self.workbook_edit.setText(self._conn.excel_workbook)
-        browse = self._ghost_button("Browse…", "Choose the collection workbook")
+        browse = self._ghost_button("Browse…")
         browse.clicked.connect(self._browse_workbook)
         self.open_excel_btn = self._ghost_button("Open Excel", "Choose a workbook first.")
         self.open_excel_btn.clicked.connect(self._open_log_workbook)
@@ -1108,7 +1104,7 @@ class MainWindow(QMainWindow):
         head.setSpacing(8)
         title = QLabel("Activity")
         title.setObjectName("sectionTitle")
-        self.clear_btn = self._ghost_button("Clear", "Empty the activity log")
+        self.clear_btn = self._ghost_button("Clear")
         self.clear_btn.clicked.connect(self._clear_log)
         head.addWidget(title)
         head.addStretch()
@@ -1167,7 +1163,6 @@ class MainWindow(QMainWindow):
     def _sync_log_toggle(self) -> None:
         if hasattr(self, "activity_btn"):
             self.activity_btn.setText("Show log" if self._log_collapsed else "Hide log")
-            self.activity_btn.setToolTip("Show the activity log beside the form" if self._log_collapsed else "Hide the activity log; the form takes the whole window")
 
     def _sync_theme_button(self) -> None:
         if not hasattr(self, "theme_btn"):
@@ -1696,7 +1691,7 @@ class MainWindow(QMainWindow):
             book = Path(str(self._conn.excel_workbook or "")).name or "the Excel log"
             self.log(f"Excel log updated: {saved} row" + ("" if saved == 1 else "s") + f" in {book}.")
         if pending:
-            self.log(f"Excel log update pending: {pending} row" + ("" if pending == 1 else "s") + ".")
+            self.log(f"Excel log: {pending} row" + ("" if pending == 1 else "s") + " not saved yet.")
         self._update_collection_status()
         if self._excel_flush_again:
             self._excel_flush_again = False
@@ -2340,7 +2335,7 @@ class MainWindow(QMainWindow):
         if summary.finalized_paths and self.excel_check.isChecked():
             serial = str(getattr(self._sensor_info, "serial", "") or "")
             logged = all(self._excel_store.is_logged(serial, path) for path in summary.finalized_paths)
-            view.excel_state = "Excel updated" if logged else "Excel update pending"
+            view.excel_state = "Excel updated" if logged else "Excel not saved yet"
         return view
 
     def _refresh_manual_card(self) -> None:

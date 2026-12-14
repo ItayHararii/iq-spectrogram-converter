@@ -211,10 +211,12 @@ def test_an_excel_in_cell_edit_mode_is_busy_and_the_operator_line_is_plain(monke
 
     # Hardware, 6 Nov 2026 (build B): the line was cut mid-word, "... is written when Exc…. Results stay queued."
     for reason in (text, text.replace("book.xlsx", "Real Cellular protocol.xlsx")):
-        line = _excel_wait_line(reason, "Results stay queued.")
+        line = _excel_wait_line(reason, "Results will be saved when Excel is free.")
         assert line == reason, line
         assert problems(line) == [], problems(line)
-    assert _excel_wait_line("Excel is busy", "Results stay queued.") == "Waiting for Excel: Excel is busy. Results stay queued."
+    assert _excel_wait_line("Excel is busy", "Results will be saved when Excel is free.") == (
+        "Waiting for Excel: Excel is busy. Results will be saved when Excel is free."
+    )
 
 
 def test_an_unexpected_binding_failure_keeps_its_detail_out_of_the_operator_line(monkeypatch, tmp_path):

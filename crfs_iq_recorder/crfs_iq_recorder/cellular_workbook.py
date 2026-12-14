@@ -982,7 +982,7 @@ def write_results_com(
             raise ExcelBusyError(f"{com_busy_reason(exc) or 'Excel refused the call'}; {Path(path).name} is written when Excel is free.") from exc
         if read_only:
             raise ExcelBusyError(
-                f"{Path(path).name} is open read-only in Excel; the results stay queued until it is opened for editing or closed."
+                f"{Path(path).name} is open read-only in Excel. Open it for editing or close it."
             )
         try:
             sheet = book.Worksheets(layout.worksheet)
@@ -1004,7 +1004,7 @@ def write_results_com(
                     # Cells written so far are in the open workbook; the next
                     # flush finds them unchanged and only saves. Nothing is
                     # marked done until Excel confirms the save.
-                    raise ExcelBusyError(f"{reason}; the results stay queued and are written when Excel is free.") from exc
+                    raise ExcelBusyError(f"{reason}. The results will be written when Excel is free.") from exc
                 raise
             # Save when something was written now, or when an earlier flush
             # wrote cells that Excel has not confirmed as saved yet.
@@ -1452,9 +1452,9 @@ def ensure_backup(queue: WorkbookQueue, workbook: Path) -> Path | None:
             # Another program holds the file (lock violation / sharing violation): a busy
             # state, retried; not a backup failure.
             raise ExcelBusyError(f"Could not read {file.name} for its backup copy: {exc}") from exc
-        raise BackupError(f"Backup of {file.name} could not be written ({exc}); nothing was changed and the results stay queued.") from exc
+        raise BackupError(f"Backup of {file.name} could not be written ({exc}). Nothing was changed. The results will be saved once a backup can be written.") from exc
     if not target.is_file() or target.stat().st_size == 0:
-        raise BackupError(f"Backup of {file.name} is missing or empty; nothing was changed and the results stay queued.")
+        raise BackupError(f"Backup of {file.name} is missing or empty. Nothing was changed. The results will be saved once a backup can be written.")
     queue.record_backup(workbook, target)
     return target
 
@@ -1490,7 +1490,7 @@ def flush_queue(queue: WorkbookQueue, *, excel_open: Callable[[Path], Any] | Non
     for _key, group in by_book.items():
         file = Path(group[0].workbook)
         if not file.is_file():
-            report.error = f"Protocol workbook not found: {file}. {len(group)} result(s) stay queued."
+            report.error = f"Protocol workbook not found: {file}. {len(group)} result(s) will be saved when the workbook is available."
             queue.mark_failed(group, report.error)
             continue
         try:

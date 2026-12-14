@@ -139,7 +139,7 @@ COL_LOCAL = 12
 # Per-file download states shown in the "Local copy" column.
 LOCAL_NONE = ""
 LOCAL_SAVED = "Saved"
-LOCAL_QUEUED = "Queued"
+LOCAL_QUEUED = "Waiting"
 LOCAL_DOWNLOADING = "Downloading"
 LOCAL_WAITING = "Waiting to retry"
 LOCAL_VERIFIED = "Verified"
@@ -869,10 +869,7 @@ class SftpWindow(QWidget):
         self.merge_btn = QPushButton("Merge parts")
         self.merge_btn.setObjectName("ghost")
         self.merge_btn.setEnabled(False)
-        self.merge_btn.setToolTip(
-            "Join the numbered parts of the selected recording into one WAVE file in the download folder.\n"
-            "Parts that are not downloaded yet are downloaded first. The originals are kept."
-        )
+        self.merge_btn.setToolTip("Join the selected parts into one file. Missing parts are downloaded first.")
         self.open_folder_btn = QPushButton("Open recordings folder")
         self.open_folder_btn.setObjectName("ghost")
         self.cancel_btn = QPushButton("Cancel")
@@ -1299,13 +1296,13 @@ class SftpWindow(QWidget):
             folder = have[0].parent  # the merged file sits beside its parts (the sensor's dated folder)
             output = merged_output_path(stem, folder)
             continuity = {
-                "verified": "Each part starts where the previous one ends (verified from the sensor's time stamps).",
-                "unknown": "Continuity across the joins cannot be verified: the parts carry no time stamps.",
+                "verified": "The parts line up in time.",
+                "unknown": "The parts have no time stamps, so the joins cannot be checked.",
             }.get(plan.continuity, plan.continuity)
             text = (
                 f"Merge the {len(parts)} parts of {stem}:\n{names}\n\n"
                 f"Verified duration: {plan.duration_s:.3f} s ({plan.total_frames:,} samples)\n"
-                f"Output: {output.name}  ({human_bytes(plan.output_bytes)}, {plan.container})\n"
+                f"Output: {output.name}  ({human_bytes(plan.output_bytes)})\n"
                 f"Folder: {folder}\n\n{continuity}\nThe original parts are kept."
             )
         else:
@@ -1315,7 +1312,7 @@ class SftpWindow(QWidget):
                 f"{len(missing)} part(s) are not in the download folder yet and will be downloaded first "
                 f"({human_bytes(sum(int(e.size or 0) for e in missing))}).\n"
                 f"Estimated output: about {human_bytes(est)} in {folder}\n"
-                "The duration and continuity are verified from the file headers once all parts are local.\n"
+                "Duration is checked once every part is on this PC.\n"
                 "The original parts are kept."
             )
         answer = QMessageBox.question(
@@ -1336,7 +1333,7 @@ class SftpWindow(QWidget):
         if reason:
             self.status.setText(f"Merge not started: {reason}.")
         else:
-            self.status.setText(f"Merging {stem} in the background; progress is shown in the main window.")
+            self.status.setText(f"Merging {stem}. Progress is in the main window.")
 
     def _after_downloads_finished(self) -> None:
         """Offer every fully downloaded split recording to the merge controller."""
@@ -1420,16 +1417,16 @@ class SftpWindow(QWidget):
             return
         self.progress.setVisible(False)
         self._set_busy(False)
-        detail = (text or "SFTP failed.").splitlines()[-1]
+        detail = (text or "Could not read the sensor's files.").splitlines()[-1]
         if "cancel" in detail.casefold():
             self._show_list_state("error", "Connection cancelled.")
-            self.status.setText("SFTP cancelled.")
+            self.status.setText("Cancelled.")
             return
         if not self._state.host.strip():
             self._show_list_state("disconnected")
         else:
             self._show_list_state("error", f"Could not list files.\n{detail}")
-        self.status.setText("SFTP error.")
+        self.status.setText("Could not read the sensor's files.")
         diag("sftp_failed", "Sensor Files could not list the folder", error=str(text or ""))
         self.activity.emit("Cannot read the sensor's files. See details.")
 

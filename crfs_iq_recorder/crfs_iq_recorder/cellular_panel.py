@@ -1027,7 +1027,7 @@ class CellularPanel(QFrame):
     def _kept_text(self, kept: ProtocolImport, path: str, error: Exception) -> str:
         return (
             f"{self._unavailable_text(path, error)} Using the {_plural(len(kept.valid_entries()), 'row')} "
-            "imported earlier; results are queued."
+            "imported earlier."
         )
 
     def _set_import_text(self, text: str, *, warn: bool = False, details: str = "") -> None:

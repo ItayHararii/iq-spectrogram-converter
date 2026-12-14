@@ -219,7 +219,7 @@ def test_pre_run_checks_compare_identity_clock_offset_and_workbook_state(tmp_pat
     book = tmp_path / "book.xlsm"
     book.write_bytes(b"x")
     busy = {c.name: c for c in cq.pre_run_checks(**common, workbook_path=book, workbook_sheet="Cellular Protocol", workbook_state="busy", protocol_loaded=True)}
-    assert busy["workbook"].level == cq.LEVEL_WARNING and "queued" in busy["workbook"].message.casefold()
+    assert busy["workbook"].level == cq.LEVEL_WARNING and "will be saved when excel is free" in busy["workbook"].message.casefold()
     is_open = {c.name: c for c in cq.pre_run_checks(**common, workbook_path=book, workbook_sheet="Cellular Protocol", workbook_state="open", protocol_loaded=True)}
     assert is_open["workbook"].level == cq.LEVEL_OK and "open in Excel" in is_open["workbook"].message
     missing = {c.name: c for c in cq.pre_run_checks(**common, workbook_path=tmp_path / "gone.xlsm", workbook_sheet="S", workbook_state="closed", protocol_loaded=True)}
@@ -375,7 +375,7 @@ def test_handover_counts_logical_captures_files_images_and_merged_separately():
         plan_tasks=plan_tasks, sensor={"model": "R40-8"}, protocol_version="abc", timezone_label="UTC",
     )
     assert data["quality_warnings"] == [] and data["counts"]["content_not_inspected"] == 1
-    assert data["content_not_inspected"][0].startswith("700 MHz DL in camp_20261103-0800_0600Z: XDAT, XHDR — sizes and SHA-256 verified")
+    assert data["content_not_inspected"][0].startswith("700 MHz DL in camp_20261103-0800_0600Z: XDAT, XHDR — file size checked on download")
     text = handover_markdown(data)
     assert "## Quality warnings (0)" in text and "## Content not inspected (1)" in text
 

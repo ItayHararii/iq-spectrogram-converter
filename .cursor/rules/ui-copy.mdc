@@ -1,0 +1,23 @@
+---
+description: User-facing copy for CRFS IQ Recorder and IQ Spectrogram Converter
+alwaysApply: true
+---
+
+# Product copy
+
+Itay's instructions are functional requirements and design intent. Implement the behavior. Do not echo, paraphrase, or translate those instructions into labels, hints, status lines, tooltips, dialogs, empty states, activity text, or settings descriptions unless he explicitly asks for that wording.
+
+When he describes how a feature should behave, build that behavior. Do not explain the implementation in the product. If he asks to hide a download button while automatic downloads are on, hide the button. Do not tell the operator that the button is hidden.
+
+Writing for both apps:
+
+- Concise, professional, and intuitive.
+- No extra sentence beside a control whose label is already clear.
+- No developer terms or implementation detail in operator-facing text (libraries, hashes, queues, gates, or telling the operator that a control is hidden or shown).
+- The interface communicates through layout and control state. A tooltip only when a control is not obvious, and then one short line.
+- Keep warnings, errors, and operational facts: what failed and what to do.
+- Explain the change to Itay in chat. That explanation stays out of the product.
+
+Both apps should feel like polished commercial software. Apply this to every future feature and modification in CRFS IQ Recorder and IQ Spectrogram Converter.
+
+Example: Settings shows the checkbox "Download recordings automatically" and nothing under it.
