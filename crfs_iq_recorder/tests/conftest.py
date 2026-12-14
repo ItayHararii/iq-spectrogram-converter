@@ -97,6 +97,45 @@ def session_config_dir(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
+def keep_manual_downloads_in_the_test_folder(tmp_path, monkeypatch):
+    """Automatic manual downloads must not write into the developer's Recordings folder.
+
+    An empty saved download folder means "use the default". Tests that finish a
+    capture now start that copy, so the empty case stays inside this test's folder.
+    A path the test set itself is left alone.
+    """
+    import builtins
+    import sys
+
+    folder = tmp_path / "auto-downloads"
+    real_import = builtins.__import__
+
+    def _isolate(gui) -> None:
+        original = gui.ensure_download_dir
+
+        def safe_ensure(stored=None):
+            if not str(stored or "").strip():
+                folder.mkdir(parents=True, exist_ok=True)
+                return folder
+            return original(stored)
+
+        monkeypatch.setattr(gui, "ensure_download_dir", safe_ensure, raising=True)
+
+    def guarded_import(name, globals=None, locals=None, fromlist=(), level=0):
+        module = real_import(name, globals, locals, fromlist, level)
+        if name == "crfs_iq_recorder.gui" or (name == "crfs_iq_recorder" and fromlist and "gui" in fromlist):
+            gui = sys.modules.get("crfs_iq_recorder.gui")
+            if gui is not None and gui.ensure_download_dir.__name__ != "safe_ensure":
+                _isolate(gui)
+        return module
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    already = sys.modules.get("crfs_iq_recorder.gui")
+    if already is not None:
+        _isolate(already)
+
+
+@pytest.fixture(autouse=True)
 def isolated_config_dir(tmp_path, monkeypatch):
     """Keep every test out of the developer's own config folder (panel settings,
     cellular sessions, merge history)."""

@@ -752,6 +752,20 @@ def test_settings_dialog_shows_and_returns_download_folder(qapp, tmp_path):
         assert dialog.sftp_pass.isEnabled()
         assert result.sftp_same_as_http is False
         assert dialog.scroll is not None
+        assert dialog.auto_download_check.text() == "Download recordings automatically"
+        assert dialog.auto_download_check.isChecked() is True
+        from PySide6.QtWidgets import QLabel
+
+        notes = [label.text() for label in dialog.findChildren(QLabel)]
+        assert any("Last recording card has no download button" in text for text in notes)
+        assert dialog.merge_check.text() == "Merge recording parts"
+        assert dialog.merge_check.isChecked() is False
+        dialog.auto_download_check.setChecked(False)
+        dialog.merge_check.setChecked(True)
+        chosen_state = dialog.result_state()
+        assert chosen_state.auto_download is False
+        assert chosen_state.merge_parts is True
+        assert chosen_state.download_dir == str(chosen)
         from PySide6.QtWidgets import QDialogButtonBox
 
         save = dialog.buttons.button(QDialogButtonBox.StandardButton.Ok)

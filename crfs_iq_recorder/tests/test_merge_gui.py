@@ -97,16 +97,36 @@ def _select_group(win, stem: str) -> None:
     raise AssertionError(f"group {stem} not listed")
 
 
+def _manual_checkbox_texts(window) -> list[str]:
+    from PySide6.QtWidgets import QCheckBox
+
+    form = window.manual_result.parentWidget()
+    return [box.text() for box in form.findChildren(QCheckBox)]
+
+
+def _merge_on(window, enabled: bool = True) -> None:
+    window._conn.merge_parts = bool(enabled)
+    window._merge.set_enabled(bool(enabled))
+
+
 def test_merge_toggle_is_off_by_default_and_persists(qapp, tmp_path):
+    from crfs_iq_recorder.connection_dialog import ConnectionDialog
     from crfs_iq_recorder.gui import MainWindow
     from crfs_iq_recorder.paths import load_settings
 
     window = MainWindow(demo=True)
     try:
-        assert window.merge_check.isChecked() is False
+        assert "Merge recording parts" not in _manual_checkbox_texts(window)
+        assert "Download recordings automatically" not in _manual_checkbox_texts(window)
+        assert window._conn.merge_parts is False
         assert window._merge.enabled is False
         assert window.merge_status.isHidden()
-        window.merge_check.setChecked(True)
+        dialog = ConnectionDialog(window._conn, window)
+        assert dialog.merge_check.isChecked() is False
+        assert dialog.auto_download_check.isChecked() is True
+        assert dialog.auto_download_check.text() == "Download recordings automatically"
+        dialog.merge_check.setChecked(True)
+        window._apply_connection_dialog(dialog)
         qapp.processEvents()
         assert window._merge.enabled is True
         assert load_settings().get("merge_parts") is True
@@ -116,9 +136,11 @@ def test_merge_toggle_is_off_by_default_and_persists(qapp, tmp_path):
         qapp.processEvents()
     again = MainWindow(demo=True)
     try:
-        assert again.merge_check.isChecked() is True
+        dialog = ConnectionDialog(again._conn, again)
+        assert dialog.merge_check.isChecked() is True
         assert again._merge.enabled is True
-        again.merge_check.setChecked(False)
+        dialog.merge_check.setChecked(False)
+        again._apply_connection_dialog(dialog)
         assert load_settings().get("merge_parts") is False
     finally:
         again.close()
@@ -134,7 +156,7 @@ def test_auto_merge_runs_once_after_all_parts_are_downloaded(qapp, tmp_path):
     root = tmp_path / "downloads"
     window._conn.download_dir = str(root)
     downloads = root / directory.rstrip("/").rsplit("/", 1)[-1]  # the sensor's dated folder, mirrored
-    window.merge_check.setChecked(True)
+    _merge_on(window)
     merged: list = []
     window._merge.merged.connect(lambda stem, result: merged.append((stem, result)))
     try:
@@ -178,7 +200,7 @@ def test_auto_merge_runs_once_after_all_parts_are_downloaded(qapp, tmp_path):
     # A fresh application instance remembers the merge as well (registry on disk).
     again = MainWindow(demo=True)
     again._conn.download_dir = str(root)
-    again.merge_check.setChecked(True)
+    _merge_on(again)
     merged_again: list = []
     again._merge.merged.connect(lambda stem, result: merged_again.append(stem))
     try:
@@ -203,7 +225,7 @@ def test_toggle_off_leaves_downloads_alone_and_manual_merge_fetches_missing_part
     root = tmp_path / "downloads"
     window._conn.download_dir = str(root)
     downloads = root / directory.rstrip("/").rsplit("/", 1)[-1]  # the sensor's dated folder, mirrored
-    assert window.merge_check.isChecked() is False
+    assert window._conn.merge_parts is False
     merged: list = []
     window._merge.merged.connect(lambda stem, result: merged.append(result))
     try:
@@ -273,7 +295,7 @@ def test_failed_merge_does_not_touch_recording_status(qapp, tmp_path):
     window = MainWindow(demo=True)
     downloads = tmp_path / "downloads"
     window._conn.download_dir = str(downloads)
-    window.merge_check.setChecked(True)
+    _merge_on(window)
     failures: list = []
     window._merge.merge_failed.connect(lambda stem, reason: failures.append((stem, reason)))
     try:
@@ -315,7 +337,7 @@ def test_cancel_merge_removes_partial_output_and_frees_the_queue(qapp, tmp_path,
     window = MainWindow(demo=True)
     downloads = tmp_path / "downloads"
     window._conn.download_dir = str(downloads)
-    window.merge_check.setChecked(True)
+    _merge_on(window)
     # Slow the copy down so the cancel lands mid-way.
     real_merge = iq_merge.merge_parts
     started = threading.Event()
@@ -365,7 +387,7 @@ def test_auto_merge_waits_while_the_recording_is_still_live(qapp, tmp_path):
     window = MainWindow(demo=True)
     downloads = tmp_path / "downloads"
     window._conn.download_dir = str(downloads)
-    window.merge_check.setChecked(True)
+    _merge_on(window)
     try:
         # Pretend file_063929 is the recording still being confirmed.
         window._record_phase = FINALIZING

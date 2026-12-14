@@ -144,7 +144,7 @@ from .recording_history import (
 from .recording_download import RecordingDownload
 from .result_card import ResultCard
 from .file_measurements import record_parts
-from .result_view import ResultView, view_from_summary
+from .result_view import DOWNLOAD_FAILED, DOWNLOAD_QUEUED, DOWNLOADING, ResultView, view_from_summary
 from .recording_status import (
     CONFIRMED,
     FAILED,
@@ -389,6 +389,9 @@ class MainWindow(QMainWindow):
         self._paused_at = 0.0
         self._last_manual_summary: CaptureSummary | None = None
         self._manual_download: RecordingDownload | None = None
+        self._manual_download_summary: CaptureSummary | None = None
+        self._manual_download_queue: list[CaptureSummary] = []
+        self._manual_failed_paths: tuple[str, ...] = ()
         self._manual_download_text = ""
         self._watching = False
         self._waiting = False
@@ -845,26 +848,16 @@ class MainWindow(QMainWindow):
         self.msg.setVisible(False)
         layout.addWidget(self.msg)
 
-        self.manual_result = ResultCard("Last recording", downloadable=True)
+        self.manual_result = ResultCard("Last recording", downloadable=not bool(self._conn.auto_download))
         self.manual_result.download_clicked.connect(self._download_last_recording)
         self.manual_result.open_folder_clicked.connect(self._open_last_recording_folder)
         layout.addWidget(self.manual_result)
 
         merge_row = QHBoxLayout()
         merge_row.setSpacing(8)
-        self.merge_check = QCheckBox("Merge recording parts")
-        self.merge_check.setToolTip(
-            "The sensor splits a recording into numbered WAVE parts (500 MB each on this Node).\n"
-            "When on, the parts of a recording are joined into one <name>_merged.wav next to\n"
-            "them as soon as all of them have been downloaded. The original parts are kept.\n"
-            "Off: nothing changes; a selected recording can still be merged from Sensor Files."
-        )
-        self.merge_check.setChecked(bool(self._conn.merge_parts))
-        self.merge_check.toggled.connect(self._on_merge_toggled)
         self.merge_cancel_btn = self._ghost_button("Cancel merge")
         self.merge_cancel_btn.setVisible(False)
         self.merge_cancel_btn.clicked.connect(self._cancel_merge)
-        merge_row.addWidget(self.merge_check)
         merge_row.addStretch(1)
         merge_row.addWidget(self.merge_cancel_btn)
         layout.addLayout(merge_row)
@@ -1024,17 +1017,13 @@ class MainWindow(QMainWindow):
         self.excel_check.toggled.connect(self._on_excel_toggled)
         layout.addWidget(self.excel_check)
 
-        details = QWidget()
-        details.setObjectName("excelDetails")
-        details.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
-        self.excel_details = details
-        grid = QGridLayout(details)
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(10)
-        grid.setColumnStretch(1, 1)
-        grid.setColumnMinimumWidth(0, LABEL_W)
-
+        book = QWidget()
+        book.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        book_grid = QGridLayout(book)
+        book_grid.setContentsMargins(0, 0, 0, 0)
+        book_grid.setHorizontalSpacing(12)
+        book_grid.setColumnStretch(1, 1)
+        book_grid.setColumnMinimumWidth(0, LABEL_W)
         book_row = QHBoxLayout()
         book_row.setSpacing(8)
         self.workbook_edit = QLineEdit()
@@ -1045,10 +1034,26 @@ class MainWindow(QMainWindow):
             self.workbook_edit.setText(self._conn.excel_workbook)
         browse = self._ghost_button("Browse…", "Choose the collection workbook")
         browse.clicked.connect(self._browse_workbook)
+        self.open_excel_btn = self._ghost_button("Open Excel", "Choose a workbook first.")
+        self.open_excel_btn.clicked.connect(self._open_log_workbook)
+        self.workbook_edit.textChanged.connect(self._sync_open_excel_button)
         book_row.addWidget(self.workbook_edit, 1)
         book_row.addWidget(browse)
-        grid.addWidget(FieldLabel("Workbook"), 0, 0)
-        grid.addLayout(book_row, 0, 1)
+        book_row.addWidget(self.open_excel_btn)
+        book_grid.addWidget(FieldLabel("Workbook"), 0, 0)
+        book_grid.addLayout(book_row, 0, 1)
+        layout.addWidget(book)
+
+        details = QWidget()
+        details.setObjectName("excelDetails")
+        details.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Maximum)
+        self.excel_details = details
+        grid = QGridLayout(details)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(10)
+        grid.setColumnStretch(1, 1)
+        grid.setColumnMinimumWidth(0, LABEL_W)
 
         self.event_combo = QComboBox()
         self.event_combo.setEditable(True)
@@ -1071,12 +1076,12 @@ class MainWindow(QMainWindow):
         self._catalog_watch.start()
         for combo in (self.event_combo, self.class_combo, self.sheet_combo):
             combo.setFixedHeight(CONTROL_H)
-        grid.addWidget(FieldLabel("Collection event"), 1, 0)
-        grid.addWidget(self.event_combo, 1, 1)
-        grid.addWidget(FieldLabel("Target class"), 2, 0)
-        grid.addWidget(self.class_combo, 2, 1)
-        grid.addWidget(FieldLabel("Worksheet"), 3, 0)
-        grid.addWidget(self.sheet_combo, 3, 1)
+        grid.addWidget(FieldLabel("Collection event"), 0, 0)
+        grid.addWidget(self.event_combo, 0, 1)
+        grid.addWidget(FieldLabel("Target class"), 1, 0)
+        grid.addWidget(self.class_combo, 1, 1)
+        grid.addWidget(FieldLabel("Worksheet"), 2, 0)
+        grid.addWidget(self.sheet_combo, 2, 1)
 
         layout.addWidget(details)
         # Outside the collapsible block: a pending Excel update stays visible when logging is switched off.
@@ -1217,7 +1222,7 @@ class MainWindow(QMainWindow):
             reasons.append("the Excel Collection (running, paused or scheduled)")
         elif runner.background_jobs():
             reasons.append("the collection's downloads and checks")
-        if self._manual_download is not None and self._manual_download.busy():
+        if (self._manual_download is not None and self._manual_download.busy()) or self._manual_download_queue:
             reasons.append("the download")
         transfers = [w for w in tracked_workers() if callable(getattr(w, "remote_paths", None))]
         if transfers and "the download" not in reasons:
@@ -1265,9 +1270,12 @@ class MainWindow(QMainWindow):
             self._storage_cancel.set()
         self._close_watch_browser()
         self._abort_record_stream()
-        if self._manual_download is not None:
-            self._manual_download.abort()
-            self._manual_download = None
+        self._manual_download_queue.clear()
+        closing_download = self._manual_download
+        self._manual_download = None
+        self._manual_download_summary = None
+        if closing_download is not None:
+            closing_download.abort()
         if self._pending_excel_entries and self._open_record_id:
             # Closing mid-capture: queue what finished so far with the requested time.
             record = next((item for item in load_recordings() if item.id == self._open_record_id), None)
@@ -1352,8 +1360,6 @@ class MainWindow(QMainWindow):
         except ValidationError:
             pass
         self._conn.recording_format = self._recording_format()
-        if hasattr(self, "merge_check"):
-            self._conn.merge_parts = self.merge_check.isChecked()
         if hasattr(self, "excel_check"):
             self._conn.excel_enabled = self.excel_check.isChecked()
             self._conn.excel_workbook = self.workbook_edit.text().strip()
@@ -1393,6 +1399,7 @@ class MainWindow(QMainWindow):
             layout.activate()
         section.updateGeometry()
         section.adjustSize()
+        self._sync_open_excel_button()
         card = section.parentWidget()
         if card is not None:
             if card.layout() is not None:
@@ -1405,6 +1412,40 @@ class MainWindow(QMainWindow):
         if checked and self._catalog is None and self.workbook_edit.text().strip():
             self._load_workbook(self.workbook_edit.text().strip(), quiet=True)
         self._update_collection_status()
+
+    def _sync_open_excel_button(self) -> None:
+        if not hasattr(self, "open_excel_btn"):
+            return
+        path = self.workbook_edit.text().strip() if hasattr(self, "workbook_edit") else ""
+        logging_on = bool(self.excel_check.isChecked()) if hasattr(self, "excel_check") else False
+        exists = bool(path) and Path(path).is_file()
+        self.open_excel_btn.setEnabled(logging_on and exists)
+        if not logging_on:
+            tip = "Turn on Excel logging and choose a workbook that exists."
+        elif not path:
+            tip = "Choose a workbook first."
+        elif not exists:
+            tip = "That workbook file was not found."
+        else:
+            tip = "Open this workbook in Excel"
+        self.open_excel_btn.setToolTip(tip)
+
+    def _open_log_workbook(self) -> None:
+        """Open the Manual Recording log workbook. Nothing opens until this is clicked."""
+        path = self.workbook_edit.text().strip() if hasattr(self, "workbook_edit") else ""
+        logging_on = bool(self.excel_check.isChecked()) if hasattr(self, "excel_check") else False
+        if not logging_on or not path or not Path(path).is_file():
+            self._sync_open_excel_button()
+            return
+        try:
+            from .excel_com import activate_workbook
+
+            if activate_workbook(Path(path)):
+                return
+        except Exception as exc:  # noqa: BLE001 - the shell can still open the file
+            diag("open_log_workbook", error=f"{type(exc).__name__}: {exc}")
+        if not desktop_open.open_path(path):
+            self.log(f"Could not open {Path(path).name}.", level="error")
 
     def _browse_workbook(self) -> None:
         start = self.workbook_edit.text().strip() or str(Path.home())
@@ -2064,26 +2105,51 @@ class MainWindow(QMainWindow):
         dialog = ConnectionDialog(self._conn, self, updates=self._updates)
         dialog.test_requested.connect(self._test_connection)
         if dialog.exec():
-            self._conn = dialog.result_state()
-            register_secret(self._conn.http_password)
-            register_secret(self._conn.sftp_password)
-            if self._demo_forced:
-                self._conn.demo = True
-            try:
-                self._conn.download_dir = str(ensure_download_dir(self._conn.download_dir))
-            except OSError as exc:
-                diag("download_folder", "could not create", error=str(exc))
-                self.log("Could not create the download folder. Choose another one in Settings.", level="error")
-            self._capture_session_into_conn()
-            save_settings(self._conn.persistable())
-            if self._sftp_win is not None:
-                self._sftp_win.set_connection_state(self._conn)
-            self._sync_connection_label()
-            self._clock_monitor.reset()
-            self._restart_link_monitor()
-            self._refresh_sensor_info()
-            self._refresh_storage()
-            self.log("Settings saved.")
+            self._apply_connection_dialog(dialog)
+
+    def _apply_connection_dialog(self, dialog: ConnectionDialog) -> None:
+        previous_auto = bool(self._conn.auto_download)
+        self._conn = dialog.result_state()
+        register_secret(self._conn.http_password)
+        register_secret(self._conn.sftp_password)
+        if self._demo_forced:
+            self._conn.demo = True
+        try:
+            self._conn.download_dir = str(ensure_download_dir(self._conn.download_dir))
+        except OSError as exc:
+            diag("download_folder", "could not create", error=str(exc))
+            self.log("Could not create the download folder. Choose another one in Settings.", level="error")
+        self._capture_session_into_conn()
+        save_settings(self._conn.persistable())
+        if self._sftp_win is not None:
+            self._sftp_win.set_connection_state(self._conn)
+        self._sync_connection_label()
+        self._clock_monitor.reset()
+        self._restart_link_monitor()
+        self._refresh_sensor_info()
+        self._refresh_storage()
+        self._apply_recording_preferences(turned_on=bool(self._conn.auto_download) and not previous_auto)
+        self.log("Settings saved.")
+
+    def _apply_recording_preferences(self, *, turned_on: bool = False) -> None:
+        """Merge and automatic download, as saved in Settings."""
+        enabled = bool(self._conn.merge_parts)
+        was = bool(self._merge.enabled)
+        self._merge.set_enabled(enabled)
+        if was and not enabled and self._merge.is_busy():
+            self._set_merge_status(
+                f"{self._merge.status_text}  (Merging is off for new recordings; use Cancel merge to stop this one.)",
+                error=False,
+            )
+        auto = bool(self._conn.auto_download)
+        if hasattr(self, "manual_result"):
+            self.manual_result._downloadable = not auto
+        if not auto:
+            self._manual_download_queue.clear()
+        self._refresh_manual_card()
+        summary = self._last_manual_summary
+        if turned_on and summary is not None and summary.request is None:
+            self._enqueue_manual_download(summary)
 
     def _on_mode_changed(self) -> None:
         self._apply_mode_fields(self._plan)
@@ -2235,14 +2301,30 @@ class MainWindow(QMainWindow):
         self.log("Diagnostic details copied.")
 
     # ------------------------------------------------------------------ last manual recording
+    @staticmethod
+    def _summary_paths(summary: CaptureSummary | None) -> tuple[str, ...]:
+        if summary is None:
+            return ()
+        return tuple(str(path) for path in (summary.finalized_paths or []) if path)
+
     def _on_last_capture(self, summary: object) -> None:
         if not isinstance(summary, CaptureSummary) or summary.request is not None:
             return  # Excel Collection recordings are shown on their own tab
-        if self._manual_download is not None:
-            self._manual_download.abort()
-            self._manual_download = None
+        if not self._conn.auto_download:
+            self._drop_manual_download()
+            self._manual_download_queue.clear()
         self._last_manual_summary = summary
         self._refresh_manual_card()
+        if self._conn.auto_download:
+            self._enqueue_manual_download(summary)
+
+    def _drop_manual_download(self) -> None:
+        """Stop the download in flight without treating its late signal as a new failure."""
+        job = self._manual_download
+        self._manual_download = None
+        self._manual_download_summary = None
+        if job is not None:
+            job.abort()
 
     def _manual_view(self) -> ResultView | None:
         summary = self._last_manual_summary
@@ -2265,37 +2347,107 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "manual_result"):
             return
         view = self._manual_view()
-        if view is not None and self._manual_download is not None and not view.local_ready:
-            view.transfer_state = self._manual_download_text
+        if view is not None and not view.local_ready:
+            shown = tuple(view.remote_paths)
+            current = self._summary_paths(self._manual_download_summary) if self._manual_download is not None else ()
+            if current and current == shown:
+                view.transfer_state = self._manual_download_text or DOWNLOADING
+            elif any(self._summary_paths(item) == shown for item in self._manual_download_queue):
+                view.transfer_state = DOWNLOAD_QUEUED
+            elif shown and shown == self._manual_failed_paths:
+                view.transfer_state = DOWNLOAD_FAILED
         self.manual_result.set_view(view)
 
+    def _enqueue_manual_download(self, summary: CaptureSummary) -> None:
+        paths = self._summary_paths(summary)
+        if not paths:
+            return
+        view = view_from_summary(summary, local_dir=resolved_download_dir(self._conn.download_dir))
+        if view.local_ready:
+            return
+        if self._manual_download is not None and self._summary_paths(self._manual_download_summary) == paths:
+            return
+        if any(self._summary_paths(item) == paths for item in self._manual_download_queue):
+            return
+        if self._manual_download is not None and self._manual_download.busy():
+            self._manual_download_queue.append(summary)
+            self._refresh_manual_card()
+            if summary is self._last_manual_summary:
+                self.log("This recording downloads when the current one finishes.")
+            return
+        self._begin_manual_download(summary)
+
+    def _pump_manual_download_queue(self) -> None:
+        if not self._alive or not self._conn.auto_download or self._manual_download is not None:
+            return
+        while self._manual_download_queue:
+            summary = self._manual_download_queue.pop(0)
+            view = view_from_summary(summary, local_dir=resolved_download_dir(self._conn.download_dir))
+            if not view.remote_paths or view.local_ready:
+                continue
+            self._begin_manual_download(summary)
+            return
+
     def _download_last_recording(self) -> None:
-        view = self.manual_result.view
         summary = self._last_manual_summary
-        if view is None or summary is None or not view.remote_paths or self._manual_download is not None:
+        if summary is None or self._manual_download is not None:
+            return
+        self._begin_manual_download(summary)
+
+    def _begin_manual_download(self, summary: CaptureSummary) -> None:
+        paths = list(self._summary_paths(summary))
+        if not paths or self._manual_download is not None:
             return
         try:
             folder = ensure_download_dir(self._conn.download_dir)
         except OSError:
+            self._manual_failed_paths = tuple(paths)
+            self._refresh_manual_card()
             self.log("The download folder cannot be used. Check Settings.", level="error")
+            self._pump_manual_download_queue()
             return
         serial = str(getattr(self._sensor_info, "serial", "") or "").replace("—", "").strip()
-        job = RecordingDownload(self._conn, view.remote_paths, dict(summary.sizes), folder, parent=self, sensor=serial or str(self._conn.host or ""))
+        job = RecordingDownload(
+            self._conn,
+            paths,
+            dict(summary.sizes or {}),
+            folder,
+            parent=self,
+            sensor=serial or str(self._conn.host or ""),
+        )
         job.progress.connect(self._on_manual_download_progress)
         job.finished.connect(self._on_manual_download_done)
         job.failed.connect(self._on_manual_download_failed)
         self._manual_download = job
+        self._manual_download_summary = summary
+        if self._manual_failed_paths == tuple(paths):
+            self._manual_failed_paths = ()
         self._manual_download_text = "Downloading"
-        self.manual_result.set_downloading(True, self._manual_download_text)
-        self.log(f"Downloading {files_text(len(view.remote_paths))}…")
+        if self._summary_paths(self._last_manual_summary) == tuple(paths):
+            self.manual_result.set_downloading(True, self._manual_download_text)
+        self.log(f"Downloading {files_text(len(paths))}…")
         job.start()
 
+    def _download_signal_is_current(self) -> bool:
+        job = self.sender()
+        return not isinstance(job, RecordingDownload) or job is self._manual_download
+
     def _on_manual_download_progress(self, text: str) -> None:
+        if not self._download_signal_is_current():
+            return
         self._manual_download_text = text
-        self.manual_result.set_downloading(True, text)
+        if self._summary_paths(self._manual_download_summary) == self._summary_paths(self._last_manual_summary):
+            self.manual_result.set_downloading(True, text)
 
     def _on_manual_download_done(self, paths: list) -> None:
+        if not self._download_signal_is_current():
+            sender = self.sender()
+            if isinstance(sender, RecordingDownload):
+                sender.deleteLater()
+            return
+        summary = self._manual_download_summary
         self._manual_download = None
+        self._manual_download_summary = None
         self.manual_result.set_downloading(False)
         self._refresh_manual_card()
         names = [Path(p).name for p in paths]
@@ -2303,18 +2455,32 @@ class MainWindow(QMainWindow):
         if self.spectrograms is not None:
             for path in paths:
                 self.spectrograms.request(path, origin="manual recording")
-        summary = self._last_manual_summary
-        if len(paths) > 1 and summary is not None and self.merge_check.isChecked():
+        if len(paths) > 1 and summary is not None and self._conn.merge_parts:
             first = summary.finalized_paths[0]
             stem = iq_group_key(first.replace("\\", "/").rsplit("/", 1)[-1])
             key = f"{self._conn.host}|{_normalise_dir(remote_directory(first))}|{stem}"
             self._merge.request(key, stem, [Path(p) for p in paths], Path(paths[0]).parent, auto=True)
+        sender = self.sender()
+        if isinstance(sender, RecordingDownload):
+            sender.deleteLater()
+        self._pump_manual_download_queue()
 
     def _on_manual_download_failed(self, text: str) -> None:
+        if not self._download_signal_is_current():
+            sender = self.sender()
+            if isinstance(sender, RecordingDownload):
+                sender.deleteLater()
+            return
+        self._manual_failed_paths = self._summary_paths(self._manual_download_summary)
         self._manual_download = None
+        self._manual_download_summary = None
         self.manual_result.set_downloading(False)
         self._refresh_manual_card()
         self.log(text, level="error")
+        sender = self.sender()
+        if isinstance(sender, RecordingDownload):
+            sender.deleteLater()
+        self._pump_manual_download_queue()
 
     def _open_last_recording_folder(self) -> None:
         view = self.manual_result.view
@@ -4062,16 +4228,6 @@ class MainWindow(QMainWindow):
             if record is not None and (record.iq_stem or "").strip():
                 return record.iq_stem.strip()
         return None
-
-    def _on_merge_toggled(self, enabled: bool) -> None:
-        self._conn.merge_parts = bool(enabled)
-        save_settings(self._conn.persistable())
-        self._merge.set_enabled(bool(enabled))
-        if not enabled and self._merge.is_busy():
-            self._set_merge_status(
-                f"{self._merge.status_text}  (Merging is off for new recordings; use Cancel merge to stop this one.)",
-                error=False,
-            )
 
     def _cancel_merge(self) -> None:
         self._merge.cancel()

@@ -171,6 +171,19 @@ def test_unverified_format_is_not_restored():
     assert hz_saved.freq_unit == "MHz"
 
 
+def test_auto_download_is_on_when_the_saved_key_is_absent():
+    assert ConnectionState().auto_download is True
+    assert ConnectionState.from_settings({}).auto_download is True
+    assert ConnectionState.from_settings({"auto_download": False}).auto_download is False
+    assert ConnectionState.from_settings({"auto_download": True}).auto_download is True
+    saved = ConnectionState.from_settings({}).persistable()
+    assert saved["auto_download"] is True
+    assert ConnectionState.from_settings(saved).auto_download is True
+    assert ConnectionState().merge_parts is False
+    assert ConnectionState.from_settings({}).merge_parts is False
+    assert ConnectionState.from_settings({"merge_parts": True}).merge_parts is True
+
+
 def test_legacy_settings_without_download_dir_use_default():
     state = ConnectionState.from_settings({"host": "192.0.2.12"})
     assert state.download_dir == ""

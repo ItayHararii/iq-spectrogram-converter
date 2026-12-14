@@ -209,7 +209,10 @@ def test_manual_result_card_downloads_into_the_dated_folder_then_opens_it(qapp, 
     window = _window(tmp_path)
     try:
         card = window.manual_result
+        assert window._conn.auto_download is True
+        assert card._downloadable is False
         assert card.isHidden(), "no recording yet"
+        assert not card.download_btn.isVisible()
         window._on_start()
         _drive_capture(window, qapp)
         assert _pump_until(qapp, lambda: card.view is not None and not window._recording_active)
@@ -217,21 +220,71 @@ def test_manual_result_card_downloads_into_the_dated_folder_then_opens_it(qapp, 
         assert card.title.text() == "156-162 MHz"
         # Compact: one facts line and one states line; no Requested/Received/Recorded paragraphs, no waterfall button.
         assert card.facts.text().startswith("1 file · ") and "MB" in card.facts.text() or "kB" in card.facts.text(), card.facts.text()
-        assert card.states.text() == "Recording complete · On the sensor"
         assert not hasattr(card, "waterfall_btn") and not hasattr(card, "requested")
-        assert not card.open_btn.isEnabled() and card.open_btn.toolTip() == "Available when a verified local copy exists."
-        assert card.download_btn.isEnabled()
-        card.download_btn.click()
-        assert _pump_until(qapp, lambda: window._manual_download is None, timeout=15.0)
+        # Automatic download: the Last recording card never offers the old download button.
+        assert not card.download_btn.isVisible()
+        assert _pump_until(
+            qapp,
+            lambda: window._manual_download is None and card.view is not None and card.view.local_ready,
+            timeout=15.0,
+        ), window.log_edit.toPlainText()
         assert "Download saved" in card.states.text(), card.states.text()
         assert "Download required" not in card.states.text() and "required" not in card.open_btn.toolTip()
+        assert not card.download_btn.isVisible()
         local = Path(card.view.local_paths[0])
         remote = card.view.remote_paths[0]
         dated = remote.replace("\\", "/").rsplit("/", 2)[-2]
         assert local.is_file() and local.parent == tmp_path / "downloads" / dated, "mirrors the sensor's dated folder"
-        assert card.open_btn.isEnabled() and not card.download_btn.isEnabled()
+        assert card.open_btn.isEnabled()
         card.open_btn.click()
         assert no_desktop_open == [("reveal", str(local))]
+    finally:
+        _close(window, qapp)
+
+
+def test_failed_auto_download_stays_off_the_card_button(qapp, tmp_path):
+    window = _window(tmp_path)
+    blocker = tmp_path / "not-a-folder"
+    blocker.write_text("x", encoding="utf-8")
+    window._conn.download_dir = str(blocker)
+    try:
+        window._on_start()
+        _drive_capture(window, qapp)
+        card = window.manual_result
+        assert "cannot be used" in window.log_edit.toPlainText()
+        assert card.view is not None and not card.view.local_ready
+        assert "Download failed" in card.states.text(), card.states.text()
+        assert not card.download_btn.isVisible()
+    finally:
+        _close(window, qapp)
+
+
+def test_open_excel_button_opens_the_chosen_workbook(qapp, tmp_path, no_desktop_open, monkeypatch):
+    monkeypatch.setattr("crfs_iq_recorder.excel_com.activate_workbook", lambda _path: False)
+    window = _window(tmp_path)
+    try:
+        button = window.open_excel_btn
+        assert button.text() == "Open Excel"
+        assert not button.isEnabled()
+        assert "Excel logging" in button.toolTip()
+        window.excel_check.setChecked(True)
+        qapp.processEvents()
+        assert not button.isEnabled()
+        assert "Choose a workbook" in button.toolTip()
+        book = tmp_path / "manual-log.xlsx"
+        book.write_bytes(b"not opened")
+        window.workbook_edit.setText(str(book))
+        qapp.processEvents()
+        assert button.isEnabled()
+        assert button.toolTip() == "Open this workbook in Excel"
+        before = len(no_desktop_open)
+        button.click()
+        qapp.processEvents()
+        assert no_desktop_open[before:] == [("open", str(book))]
+        window.excel_check.setChecked(False)
+        qapp.processEvents()
+        assert not button.isEnabled()
+        assert "Excel logging" in button.toolTip()
     finally:
         _close(window, qapp)
 

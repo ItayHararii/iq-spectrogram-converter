@@ -99,6 +99,10 @@ class ConnectionState:
     # Off by default: the sensor's split WAVE parts are left as they are unless
     # the operator asks for one merged file per recording.
     merge_parts: bool = False
+    # Manual recordings are copied off the sensor when they finish. Older
+    # settings files have no key: that means on, so the Last recording card
+    # does not show a download button.
+    auto_download: bool = True
 
     def sftp_user(self) -> str:
         return (self.sftp_username or DEFAULT_SFTP_USERNAME).strip()
@@ -150,6 +154,7 @@ class ConnectionState:
             "repeat_wait_s": wait_s,
             "repeat_wait_unit": wait_unit,
             "merge_parts": bool(self.merge_parts),
+            "auto_download": bool(self.auto_download),
             "http_secret": protect_secret(self.http_password),
             "sftp_secret": protect_secret(self.sftp_password),
         }
@@ -225,4 +230,8 @@ class ConnectionState:
         wait_unit = str(data.get("repeat_wait_unit") or DEFAULT_REPEAT_WAIT_UNIT).strip().casefold()
         state.repeat_wait_unit = wait_unit if wait_unit in {"seconds", "minutes"} else DEFAULT_REPEAT_WAIT_UNIT
         state.merge_parts = bool(data.get("merge_parts", False))
+        if "auto_download" in data:
+            state.auto_download = bool(data.get("auto_download"))
+        else:
+            state.auto_download = True
         return state
