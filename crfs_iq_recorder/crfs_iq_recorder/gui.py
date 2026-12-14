@@ -103,7 +103,7 @@ from .diagnostic_report import RECENT_LINES, build_report
 from .download_paths import existing_copy, local_destination
 from .operator_text import files_text, measured_text, range_text, seconds_text, sensor_notice
 from .excel_log import ExcelLogStore, flush_excel_queue, pending_from_row
-from .excel_writer import ExcelRow
+from .excel_writer import ExcelRow, is_backup_name, original_of_backup
 from .file_watch import (
     NO_FILE_GRACE_S,
     FileWatchState,
@@ -1606,6 +1606,11 @@ class MainWindow(QMainWindow):
             excel = "Excel: Saved"
         else:
             excel = "Excel: Off"
+        book = str(self._conn.excel_workbook or "").strip()
+        if book and is_backup_name(book) and hasattr(self, "excel_check") and self.excel_check.isChecked():
+            original = original_of_backup(book)
+            hint = f"the original is {original.name}" if original.is_file() else f"its original was {original.name}"
+            excel += f"  ·  This workbook is a backup copy ({hint})"
         self.collection_status.setText(
             f"Recordings completed: {self._recordings_completed}  ·  "
             f"Files found: {self._files_found}  ·  {excel}"

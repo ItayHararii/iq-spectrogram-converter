@@ -58,7 +58,7 @@ from .excel_com import (
     excel_workbook_state,
     workbook_lock,
 )
-from .excel_writer import ExcelBusyError, backup_workbook
+from .excel_writer import ExcelBusyError, backup_path_for, backup_workbook
 from .json_store import read_json, write_json
 from .recording_history import iq_group_key, sort_iq_filenames
 from .xdat_header import is_xdat_sidecar
@@ -1442,12 +1442,9 @@ def ensure_backup(queue: WorkbookQueue, workbook: Path) -> Path | None:
     if existing and Path(existing).is_file():
         return None
     file = Path(workbook)
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    target = file.with_name(f"{file.stem}.crfs-backup-{stamp}{file.suffix}")
-    serial = 1
-    while target.exists():  # a second collection within the same second never overwrites a backup
-        serial += 1
-        target = file.with_name(f"{file.stem}.crfs-backup-{stamp}-{serial}{file.suffix}")
+    # Named from the original stem (never 'x.crfs-backup-A.crfs-backup-B'); a second
+    # collection within the same second gets a serial instead of overwriting.
+    target = backup_path_for(file, datetime.now().strftime("%Y%m%d-%H%M%S"))
     try:
         backup_workbook(file, target)
     except OSError as exc:

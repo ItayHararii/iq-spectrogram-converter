@@ -166,6 +166,17 @@ def install() -> None:
         _installed = True
 
 
+def _drop_adjust_list(obj: Any) -> None:
+    """openpyxl re-writes a loaded ``<a:avLst/>`` as ``<avLst/>`` in the drawing namespace,
+    which Excel reports as a damaged drawing and repairs. An empty adjust list means the
+    shape's defaults, so it is dropped."""
+    pic = picture_of(obj)
+    sp_pr = getattr(pic, "spPr", None) if pic is not None else None
+    geom = getattr(sp_pr, "prstGeom", None) if sp_pr is not None else None
+    if geom is not None and getattr(geom, "avLst", None) is not None:
+        geom.avLst = None
+
+
 def _write_with_links(drawing, original):
     from openpyxl.drawing.image import Image  # noqa: PLC0415
     from openpyxl.drawing.spreadsheet_drawing import _check_anchor  # noqa: PLC0415
@@ -175,6 +186,8 @@ def _write_with_links(drawing, original):
     objects = drawing.charts + drawing.images
     extra: list[Relationship] = []
     next_id = len(objects)
+    for obj in objects:
+        _drop_adjust_list(obj)
     for idx, obj in enumerate(objects, 1):
         if not isinstance(obj, Image):
             continue

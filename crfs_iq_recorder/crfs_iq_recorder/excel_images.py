@@ -243,6 +243,12 @@ def iq_column(headers: list[Any], item: dict) -> int:
     found = find_header(headers, header or HEADER_IQ, hint)
     if found:
         return found
+    if header in ("", HEADER_IQ):
+        from .log_layout import IQ, resolve_layout  # noqa: PLC0415
+
+        found = resolve_layout(list(headers)).col(IQ)
+        if found:
+            return found
     return hint if not header and 0 < hint <= len(headers) else 0
 
 

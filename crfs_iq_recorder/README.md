@@ -12,6 +12,8 @@ On a PC with Python, double-click `build_exe.bat`. Copy `dist\CRFS_IQ_Recorder.e
 
 The EXE is not stored in Git. Each version is tagged and the EXE is attached to the matching GitHub Release (keep older releases for rollback).
 
+**1.23.2:** the Excel log writes into a sheet's own columns (matched by meaning, units like `(MHz)` honoured, date/time and duration filled), inside its Excel Table, and the saved workbook opens in Excel without repair (no sheet filter over a table, pictures re-saved with valid drawing XML). Backups are named from the original workbook, never `x.crfs-backup-A.crfs-backup-B`.
+
 **1.23.1:** the sensor write-out cap never exceeds 45 % of the sensor's memory (1.5 GiB when unknown): min(max(1 GiB, next capture), that share).
 
 **1.23.0:** Excel Collection records back to back like Manual Recording; listing, downloads and checks continue in the background (one download while recording, two when idle), and the next request waits only while the sensor has more than about two captures still to write out.

@@ -14,6 +14,7 @@ from .excel_writer import (
     ExcelBusyError,
     ExcelRow,
     append_rows_openpyxl,
+    backup_path_for,
     backup_workbook,
     workbook_has_iq_filename,
 )
@@ -260,8 +261,7 @@ class ExcelLogStore:
             existing = self.backups.get(key)
         if existing and Path(existing).is_file():
             return Path(existing)
-        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-        dest = workbook.with_name(f"{workbook.stem}.crfs-backup-{stamp}{workbook.suffix}")
+        dest = backup_path_for(workbook, datetime.now().strftime("%Y%m%d-%H%M%S"))
         try:
             backup_workbook(workbook, dest)
         except OSError:

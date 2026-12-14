@@ -4,23 +4,19 @@ from __future__ import annotations
 
 import threading
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
 
+from . import log_layout
 from .excel_writer import ExcelBusyError, ExcelRow, format_playback_duration
-from .frequency import format_freq_text
 from .recording_history import join_iq_filenames, split_iq_filenames
 from .collection_catalog import (
-    HEADER_CLASS,
-    HEADER_COLLECTION,
     HEADER_IQ,
     HEADER_PLAY_END,
-    HEADER_PLAY_START,
     HEADER_PLAY_TIME,
-    HEADER_SENSOR,
-    HEADER_START,
-    HEADER_STOP,
-    REQUIRED_HEADERS,
 )
+
+_EXCEL_EPOCH = datetime(1899, 12, 30)
 
 XL_PASTE_FORMATS = -4122
 XL_FORMULAS = -4123
@@ -372,6 +368,14 @@ def _header_map(sheet) -> dict[str, int]:
     return found
 
 
+def _values_of(headers: dict[str, int]) -> list:
+    values: list = [None] * (max(headers.values()) if headers else 0)
+    for text, col in headers.items():
+        if col:
+            values[col - 1] = text
+    return values
+
+
 def sheet_filtered(sheet) -> bool:
     """True when a sheet or table filter hides rows (or Excel cannot say)."""
     try:
@@ -455,7 +459,7 @@ def _last_used_row(sheet, columns: int) -> int:
 
 
 def _find_row_with_names(sheet, headers: dict[str, int], names: list[str]) -> int | None:
-    iq_col = headers.get(HEADER_IQ)
+    iq_col = headers.get(HEADER_IQ) or log_layout.resolve_layout(_values_of(headers)).col(log_layout.IQ)
     if not iq_col:
         return None
     wanted = {name.casefold() for name in names if name}
@@ -470,6 +474,100 @@ def _find_row_with_names(sheet, headers: dict[str, int], names: list[str]) -> in
         if any(name.casefold() in wanted for name in existing):
             return offset
     return None
+
+
+def _has_tables(sheet) -> bool:
+    try:
+        return int(sheet.ListObjects.Count) > 0
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _com_header_table(sheet):
+    """The ListObject whose header row is row 1, else None."""
+    try:
+        tables = sheet.ListObjects
+        count = int(tables.Count)
+    except Exception:  # noqa: BLE001
+        return None
+    for index in range(1, count + 1):
+        table = tables(index)
+        try:
+            if int(table.Range.Row) == 1 and bool(table.ShowHeaders):
+                return table
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def _com_table_bounds(table) -> tuple[int, int, int, int]:
+    """(first row, first col, last row, last col) of a ListObject."""
+    rng = table.Range
+    first_row, first_col = int(rng.Row), int(rng.Column)
+    return first_row, first_col, first_row + int(rng.Rows.Count) - 1, first_col + int(rng.Columns.Count) - 1
+
+
+def _com_prepare_layout(sheet, data: dict) -> tuple[log_layout.Layout, object]:
+    table = _com_header_table(sheet)
+
+    def read() -> tuple[log_layout.Layout, list]:
+        used = sheet.UsedRange
+        last_col = max(1, int(used.Column) + int(used.Columns.Count) - 1)
+        first_col, table_last_col, formulas = 1, None, {}
+        if table is not None:
+            _r, first_col, _r2, table_last_col = _com_table_bounds(table)
+            last_col = max(last_col, table_last_col)
+            for offset in range(int(table.ListColumns.Count)):
+                try:
+                    body = table.ListColumns(offset + 1).DataBodyRange
+                    cell = body.Cells(1, 1) if body is not None else None
+                    if cell is not None and bool(cell.HasFormula):
+                        formulas[first_col + offset] = str(cell.Formula)
+                except Exception:  # noqa: BLE001
+                    continue
+        header = _range_values(sheet, 1, 1, 1, last_col)
+        values = header[0] if header else []
+        return log_layout.resolve_layout(values, first_col=first_col, last_col=table_last_col, formulas=formulas), values
+
+    layout, values = read()
+    missing = log_layout.plan_missing(layout, data)
+    if not missing:
+        return layout, table
+    for name in missing:
+        if table is not None:
+            column = table.ListColumns.Add()
+            column.Name = name
+            continue
+        col = len(values) + 1
+        while sheet.Cells(1, col).Value not in (None, ""):
+            col += 1
+        sheet.Cells(1, col).Value = name
+        values = list(values) + [None] * (col - len(values))
+        values[col - 1] = name
+    layout, _values = read()
+    log_layout.plan_missing(layout, data)
+    return layout, table
+
+
+def _com_table_target(sheet, table, layout: log_layout.Layout) -> int:
+    """First free row of the log table; the table grows by one row (formats and formulas follow) when full."""
+    first_row, first_col, last_row, last_col = _com_table_bounds(table)
+    bottom = max(last_row, _last_used_row(sheet, last_col))
+    formula_cols = {c.col for c in layout.columns.values() if c.formula}
+    last = first_row
+    if bottom > first_row:
+        block = sheet.Range(sheet.Cells(first_row + 1, first_col), sheet.Cells(bottom, last_col)).Formula
+        rows = block if isinstance(block, tuple) else ((block,),)
+        for offset, values in enumerate(rows, start=first_row + 1):
+            values = values if isinstance(values, tuple) else (values,)
+            if any(log_layout.used(v) for i, v in enumerate(values) if first_col + i not in formula_cols):
+                last = offset
+    dest = last + 1
+    if dest == last_row + 1:
+        table.ListRows.Add()
+    elif dest > last_row:
+        table.Resize(sheet.Range(sheet.Cells(first_row, first_col), sheet.Cells(dest, last_col)))
+    return dest
 
 
 def append_rows_com(path: Path, rows: list[ExcelRow]) -> list[int]:
@@ -618,46 +716,76 @@ def _append_rows_com_impl(win32com_client, path: Path, rows: list[ExcelRow]) -> 
                     sheet = book.Worksheets(row.worksheet)
                 except Exception as exc:
                     raise ValueError(f"Workbook has no worksheet named {row.worksheet!r}.") from exc
+                data = {log_layout.COLLECTION: row.collection_event, log_layout.CLASS: row.target_class}
+                layout, table = _com_prepare_layout(sheet, data)
                 headers = _header_map(sheet)
-                col = max(headers.values()) if headers else 0
-                for name in [name for name in REQUIRED_HEADERS if name not in headers]:
-                    col += 1
-                    while sheet.Cells(1, col).Value not in (None, ""):
-                        col += 1
-                    sheet.Cells(1, col).Value = name
-                    headers[name] = col
-                columns = max(headers.values())
+                iq_col = layout.col(log_layout.IQ)
+                headers[HEADER_IQ] = iq_col
+                columns = max(c.col for c in layout.columns.values())
                 incoming = split_iq_filenames(row.filename) or [row.filename]
                 found = _find_row_with_names(sheet, headers, incoming)
                 template_height = 0.0
                 if found:
                     dest = found
-                    existing = split_iq_filenames(sheet.Cells(dest, headers[HEADER_IQ]).Value)
+                    existing = split_iq_filenames(sheet.Cells(dest, iq_col).Value)
                     merged = join_iq_filenames(existing + incoming)
                 else:
-                    last = _last_used_row(sheet, columns)
-                    dest = last + 1
                     merged = join_iq_filenames(incoming)
-                    if last >= 1:
-                        sheet.Rows(last).Copy()
-                        sheet.Rows(dest).PasteSpecial(Paste=XL_PASTE_FORMATS)
-                        try:
-                            app.CutCopyMode = False
-                        except Exception:
-                            pass
-                        try:
-                            # PasteSpecial(formats) does not carry the row height.
-                            template_height = float(sheet.Rows(last).RowHeight or 0)
-                        except Exception:
-                            template_height = 0.0
-                    def write(header: str, value) -> None:
-                        sheet.Cells(dest, headers[header]).Value = value
+                    if table is not None:
+                        dest = _com_table_target(sheet, table, layout)
+                    else:
+                        last = _last_used_row(sheet, columns)
+                        dest = last + 1
+                        if last >= 1:
+                            sheet.Rows(last).Copy()
+                            sheet.Rows(dest).PasteSpecial(Paste=XL_PASTE_FORMATS)
+                            try:
+                                app.CutCopyMode = False
+                            except Exception:
+                                pass
+                    try:
+                        # PasteSpecial(formats) does not carry the row height.
+                        template_height = float(sheet.Rows(dest - 1).RowHeight or 0) if dest > 2 else 0.0
+                    except Exception:
+                        template_height = 0.0
+                    if layout.descriptive and dest > 2:
+                        key_cols = [layout.col(log_layout.START), layout.col(log_layout.STOP), *layout.descriptive]
+                        lo, hi = min(c for c in key_cols if c), max(key_cols)
+                        block = _range_values(sheet, 2, lo, dest - 1, hi)
+                        rows = [(2 + i, {c: vals[c - lo] for c in key_cols if c}) for i, vals in enumerate(block)]
+                        template = log_layout.template_row(layout, rows, row.start_hz, row.end_hz)
+                        if template:
+                            for col in layout.descriptive:
+                                value = sheet.Cells(template, col).Value
+                                if log_layout.used(value) and sheet.Cells(dest, col).Value in (None, ""):
+                                    sheet.Cells(dest, col).Value = value
+                    from .excel_writer import row_recorded_at
 
-                    write(HEADER_COLLECTION, row.collection_event)
-                    write(HEADER_CLASS, row.target_class)
-                    write(HEADER_START, format_freq_text(row.start_hz, row.start_style))
-                    write(HEADER_STOP, format_freq_text(row.end_hz, row.stop_style))
-                    write(HEADER_SENSOR, row.sensor)
+                    values = log_layout.row_values(
+                        layout,
+                        collection=row.collection_event,
+                        target_class=row.target_class,
+                        start_hz=row.start_hz,
+                        end_hz=row.end_hz,
+                        start_style=row.start_style,
+                        stop_style=row.stop_style,
+                        sensor=row.sensor,
+                        duration_s=row.duration_s,
+                        recorded_at=row_recorded_at(row),
+                    )
+                    for col, (value, fmt) in values.items():
+                        cell = sheet.Cells(dest, col)
+                        if isinstance(value, str) and value.startswith("="):
+                            if table is not None and str(cell.Formula or "").startswith("="):
+                                continue  # the table's calculated column already filled it
+                            cell.Formula = value
+                            continue
+                        if fmt:
+                            cell.NumberFormat = fmt
+                        if isinstance(value, datetime):
+                            cell.Value2 = (value - _EXCEL_EPOCH).total_seconds() / 86400.0
+                        else:
+                            cell.Value = value
                     if HEADER_PLAY_END in headers:
                         sheet.Cells(dest, headers[HEADER_PLAY_END]).Value = None
                     if HEADER_PLAY_TIME in headers:
@@ -667,7 +795,7 @@ def _append_rows_com_impl(win32com_client, path: Path, rows: list[ExcelRow]) -> 
                             play_cell.Formula = ""
                         except Exception:
                             pass
-                iq_cell = sheet.Cells(dest, headers[HEADER_IQ])
+                iq_cell = sheet.Cells(dest, iq_col)
                 iq_cell.Value = merged
                 try:
                     iq_cell.WrapText = True
@@ -690,20 +818,23 @@ def _append_rows_com_impl(win32com_client, path: Path, rows: list[ExcelRow]) -> 
                         )
                     except Exception:
                         pass
-                if HEADER_PLAY_START in headers and row.duration_s is not None:
-                    start_cell = sheet.Cells(dest, headers[HEADER_PLAY_START])
+                play = layout.col(log_layout.PLAY_START)
+                if play and log_layout.DURATION not in layout.columns and row.duration_s is not None:
+                    start_cell = sheet.Cells(dest, play)
                     start_cell.NumberFormat = "General"
                     start_cell.Value = format_playback_duration(row.duration_s)
                     try:
                         start_cell.ClearComments()
                     except Exception:
                         pass
-                try:
-                    if bool(sheet.AutoFilterMode):
-                        sheet.AutoFilterMode = False
-                    sheet.Range(f"A1:{_col_letter(columns)}{dest}").AutoFilter()
-                except Exception:
-                    pass
+                if table is None and not _has_tables(sheet):
+                    # A sheet filter over a table is invalid; tables keep their own filter.
+                    try:
+                        if bool(sheet.AutoFilterMode):
+                            sheet.AutoFilterMode = False
+                        sheet.Range(f"A1:{_col_letter(columns)}{dest}").AutoFilter()
+                    except Exception:
+                        pass
                 written.append(dest)
             book.Save()
             if not _saved(book):

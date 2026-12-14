@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,20 +12,46 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from openpyxl.worksheet.worksheet import Worksheet
 
+from . import log_layout
 from .collection_catalog import (
-    HEADER_CLASS,
-    HEADER_COLLECTION,
-    HEADER_IQ,
     HEADER_PLAY_END,
-    HEADER_PLAY_START,
     HEADER_PLAY_TIME,
-    HEADER_SENSOR,
-    HEADER_START,
-    HEADER_STOP,
-    REQUIRED_HEADERS,
 )
-from .frequency import FreqTextStyle, format_freq_text
+from .frequency import FreqTextStyle
 from .recording_history import join_iq_filenames, sort_iq_filenames, split_iq_filenames
+
+_BACKUP_SUFFIX = re.compile(r"(?:\.crfs-backup-\d{8}-\d{6}(?:-\d+)?)+$", re.IGNORECASE)
+
+
+def original_stem(stem: str) -> str:
+    """'Book.crfs-backup-20261209-145405.crfs-backup-...' -> 'Book'."""
+    return _BACKUP_SUFFIX.sub("", stem) or stem
+
+
+def is_backup_name(path: Path | str) -> bool:
+    return bool(_BACKUP_SUFFIX.search(Path(path).stem))
+
+
+def original_of_backup(path: Path | str) -> Path:
+    """The workbook a backup copy was made from (same folder, backup stamps removed)."""
+    file = Path(path)
+    return file.with_name(f"{original_stem(file.stem)}{file.suffix}")
+
+
+def backup_path_for(workbook: Path, stamp: str) -> Path:
+    """A fresh backup name built from the original stem, so backups never chain names."""
+    stem = original_stem(workbook.stem)
+    target = workbook.with_name(f"{stem}.crfs-backup-{stamp}{workbook.suffix}")
+    serial = 1
+    while target.exists():
+        serial += 1
+        target = workbook.with_name(f"{stem}.crfs-backup-{stamp}-{serial}{workbook.suffix}")
+    return target
+
+
+def iq_column(headers: list[Any]) -> int:
+    """1-based IQ file-name column of a header row (0 when none)."""
+    return log_layout.resolve_layout(list(headers)).col(log_layout.IQ)
 
 
 class ExcelBusyError(Exception):
@@ -56,6 +83,8 @@ class ExcelRow:
     duration_s: float | None = None
     record_id: str = ""
     group_key: str = ""
+    # Local wall-clock start (ISO). Empty: taken from the UTC stamp in the file name.
+    recorded_at: str = ""
 
 
 def backup_workbook(path: Path, dest: Path) -> Path:
@@ -116,7 +145,7 @@ def _last_used_row(ws: Worksheet, columns: int) -> int:
 
 
 def existing_iq_names(ws: Worksheet, headers: dict[str, int]) -> set[str]:
-    iq_col = headers.get(HEADER_IQ)
+    iq_col = iq_column(_header_values(headers))
     if not iq_col:
         return set()
     names: set[str] = set()
@@ -194,9 +223,15 @@ def _set_iq_duration_cell(cell, duration_s: float | None) -> None:
     cell.number_format = "General"
 
 
+def _header_values(headers: dict[str, int]) -> list[Any]:
+    values: list[Any] = [None] * (max(headers.values()) if headers else 0)
+    for text, col in headers.items():
+        values[col - 1] = text
+    return values
+
+
 def find_row_with_iq_names(ws: Worksheet, names: list[str]) -> int | None:
-    headers = _header_map(ws)
-    iq_col = headers.get(HEADER_IQ)
+    iq_col = iq_column(_header_values(_header_map(ws)))
     if not iq_col:
         return None
     wanted = {name.casefold() for name in names if name}
@@ -212,67 +247,253 @@ def find_row_with_iq_names(ws: Worksheet, names: list[str]) -> int | None:
 
 
 def missing_log_headers(headers: dict[str, int]) -> list[str]:
-    return [name for name in REQUIRED_HEADERS if name not in headers]
+    """Standard log columns the header row has no column for (matched by meaning, not exact text)."""
+    texts = list(headers)
+    layout = log_layout.resolve_layout(texts)
+    return log_layout.plan_missing(layout, {})
 
 
-def ensure_log_headers(ws: Worksheet) -> dict[str, int]:
-    """Header map of row 1, with any missing log column added right of the last header.
+def _ranges_overlap(a: tuple[int, int, int, int], b: tuple[int, int, int, int]) -> bool:
+    return not (a[2] < b[0] or b[2] < a[0] or a[3] < b[1] or b[3] < a[1])
 
-    Lets the user log into any sheet they pick (an empty one included); the
-    new headers only go into empty row-1 cells, so nothing is overwritten.
+
+def header_table(ws: Worksheet):
+    """The Excel Table whose header row is row 1 (the sheet's log table), else None."""
+    from openpyxl.utils.cell import range_boundaries
+
+    for table in ws.tables.values():
+        try:
+            min_col, min_row, _max_col, _max_row = range_boundaries(str(table.ref))
+        except (TypeError, ValueError):
+            continue
+        if min_row == 1 and (table.headerRowCount is None or int(table.headerRowCount) > 0):
+            return table
+    return None
+
+
+def _table_formulas(table, min_col: int) -> dict[int, str]:
+    out: dict[int, str] = {}
+    for offset, column in enumerate(table.tableColumns or []):
+        formula = getattr(column, "calculatedColumnFormula", None)
+        text = getattr(formula, "attr_text", None) if formula is not None else None
+        if text:
+            out[min_col + offset] = str(text)
+    return out
+
+
+def _add_table_column(ws: Worksheet, table, name: str) -> int | None:
+    """Widen the table by one column titled ``name``; None when the cell right of it is taken."""
+    from openpyxl.utils import get_column_letter
+    from openpyxl.utils.cell import range_boundaries
+    from openpyxl.worksheet.table import TableColumn
+
+    min_col, min_row, max_col, max_row = range_boundaries(str(table.ref))
+    col = max_col + 1
+    for row in range(min_row, max_row + 1):
+        if ws.cell(row, col).value not in (None, ""):
+            return None
+    new_box = (min_col, min_row, col, max_row)
+    for other in ws.tables.values():
+        if other is not table and _ranges_overlap(new_box, range_boundaries(str(other.ref))):
+            return None
+    taken = {str(c.name).casefold() for c in table.tableColumns}
+    if name.casefold() in taken:
+        return None
+    ws.cell(min_row, col).value = name
+    header = ws.cell(min_row, max_col)
+    if header.has_style:
+        target = ws.cell(min_row, col)
+        target.font = copy(header.font)
+        target.fill = copy(header.fill)
+        target.border = copy(header.border)
+        target.alignment = copy(header.alignment)
+    next_id = max((int(c.id) for c in table.tableColumns), default=0) + 1
+    table.tableColumns.append(TableColumn(id=next_id, name=name))
+    _set_table_ref(table, f"{get_column_letter(min_col)}{min_row}:{get_column_letter(col)}{max_row}")
+    return col
+
+
+def _set_table_ref(table, ref: str) -> None:
+    table.ref = ref
+    if table.autoFilter is not None:
+        table.autoFilter.ref = ref
+
+
+def _clear_filter_over_tables(ws: Worksheet) -> None:
+    """A sheet AutoFilter may not overlap a table: Excel 'repairs' the file by deleting the table."""
+    from openpyxl.utils.cell import range_boundaries
+
+    ref = str(getattr(ws.auto_filter, "ref", "") or "")
+    if not ref:
+        return
+    try:
+        box = range_boundaries(ref)
+    except (TypeError, ValueError):
+        ws.auto_filter.ref = None
+        return
+    if any(_ranges_overlap(box, range_boundaries(str(t.ref))) for t in ws.tables.values()):
+        ws.auto_filter.ref = None
+        ws.auto_filter.filterColumn = []
+        ws.auto_filter.sortState = None
+
+
+def ensure_log_headers(ws: Worksheet, data: dict[str, Any] | None = None) -> dict[str, int]:
+    """Exact-text header map of row 1 after adding the log columns this sheet lacks.
+
+    A sheet without an IQ column (an empty one included) gets the standard
+    columns in empty row-1 cells, as new table columns when row 1 is an Excel
+    Table's header. Nothing is overwritten.
     """
-    headers = _header_map(ws)
-    missing = missing_log_headers(headers)
+    _layout, _table = _prepare_layout(ws, data or {})
+    return _header_map(ws)
+
+
+def _prepare_layout(ws: Worksheet, data: dict[str, Any]) -> tuple[log_layout.Layout, Any]:
+    from openpyxl.utils.cell import range_boundaries
+
+    table = header_table(ws)
+    first_col, last_col, formulas = 1, None, {}
+    if table is not None:
+        first_col, _r, last_col, _r2 = range_boundaries(str(table.ref))
+        formulas = _table_formulas(table, first_col)
+    headers = [ws.cell(1, col).value for col in range(1, (ws.max_column or 1) + 1)]
+    layout = log_layout.resolve_layout(headers, first_col=first_col, last_col=last_col, formulas=formulas)
+    missing = log_layout.plan_missing(layout, data)
     if not missing:
-        return headers
-    col = max(headers.values()) if headers else 0
+        return layout, table
     for name in missing:
-        col += 1
-        while ws.cell(1, col).value not in (None, ""):
+        col = _add_table_column(ws, table, name) if table is not None else None
+        if col is None:
+            col = max([c.col for c in layout.columns.values()] + [first_col - 1, *_filled_header_cols(ws)])
             col += 1
-        ws.cell(1, col).value = name
-        headers[name] = col
-    return headers
+            while ws.cell(1, col).value not in (None, ""):
+                col += 1
+            ws.cell(1, col).value = name
+        if table is not None:
+            first_col, _r, last_col, _r2 = range_boundaries(str(table.ref))
+            last_col = max(last_col, col)
+    headers = [ws.cell(1, col).value for col in range(1, (ws.max_column or 1) + 1)]
+    layout = log_layout.resolve_layout(headers, first_col=first_col, last_col=last_col, formulas=formulas)
+    log_layout.plan_missing(layout, data)
+    return layout, table
+
+
+def _filled_header_cols(ws: Worksheet) -> list[int]:
+    return [col for col in range(1, (ws.max_column or 1) + 1) if ws.cell(1, col).value not in (None, "")]
+
+
+def _row_cells(ws: Worksheet, first_row: int, last_row: int, cols: list[int]) -> list[tuple[int, dict[int, Any]]]:
+    out: list[tuple[int, dict[int, Any]]] = []
+    if last_row < first_row or not cols:
+        return out
+    wanted = set(cols)
+    for row in ws.iter_rows(min_row=first_row, max_row=last_row, min_col=min(cols), max_col=max(cols)):
+        values = {cell.column: cell.value for cell in row if cell.column in wanted}
+        out.append((row[0].row, values))
+    return out
+
+
+def _append_target(ws: Worksheet, table, layout: log_layout.Layout) -> int:
+    """Row for a new record: the first free row of the log table (widened when full), else after the last used row."""
+    from openpyxl.utils import get_column_letter
+    from openpyxl.utils.cell import range_boundaries
+
+    if table is None:
+        columns = max([c.col for c in layout.columns.values()] + [1])
+        return _last_used_row(ws, columns) + 1
+    min_col, min_row, max_col, max_row = range_boundaries(str(table.ref))
+    formula_cols = {c.col for c in layout.columns.values() if c.formula}
+    cols = [col for col in range(min_col, max_col + 1) if col not in formula_cols]
+    last = min_row
+    for row, col, value in _populated_cells(ws):
+        if row > last and col in cols and log_layout.used(value):
+            last = row
+    dest = last + 1
+    if dest > max_row:
+        box = (min_col, min_row, max_col, dest)
+        clash = any(other is not table and _ranges_overlap(box, range_boundaries(str(other.ref))) for other in ws.tables.values())
+        if not clash:
+            _set_table_ref(table, f"{get_column_letter(min_col)}{min_row}:{get_column_letter(max_col)}{dest}")
+    return dest
 
 
 def append_iq_row(ws: Worksheet, row_data: ExcelRow) -> int:
     from openpyxl.utils import get_column_letter
 
-    headers = ensure_log_headers(ws)
-    columns = max(headers.values())
+    data = {log_layout.COLLECTION: row_data.collection_event, log_layout.CLASS: row_data.target_class}
+    layout, table = _prepare_layout(ws, data)
+    iq_col = layout.col(log_layout.IQ)
+    columns = max(c.col for c in layout.columns.values())
     incoming = split_iq_filenames(row_data.filename) or [row_data.filename]
     found = find_row_with_iq_names(ws, incoming)
     if found:
         dest = found
-        existing = split_iq_filenames(ws.cell(dest, headers[HEADER_IQ]).value)
+        existing = split_iq_filenames(ws.cell(dest, iq_col).value)
         merged = join_iq_filenames(existing + incoming)
     else:
-        last = _last_used_row(ws, columns)
-        dest = last + 1
-        style_from = last if last >= 2 else 1
-        _copy_row_style(ws, style_from, dest, columns)
+        dest = _append_target(ws, table, layout)
+        style_from = dest - 1 if dest - 1 >= 2 else 1
+        width = columns
+        if table is not None:
+            from openpyxl.utils.cell import range_boundaries
+
+            width = max(width, range_boundaries(str(table.ref))[2])
+        _copy_row_style(ws, style_from, dest, width)
         merged = join_iq_filenames(incoming)
-
-        def write(header: str, value: Any) -> None:
-            if header not in headers:
-                return
-            ws.cell(dest, headers[header]).value = value
-
-        write(HEADER_COLLECTION, row_data.collection_event)
-        write(HEADER_CLASS, row_data.target_class)
-        write(HEADER_START, format_freq_text(row_data.start_hz, row_data.start_style))
-        write(HEADER_STOP, format_freq_text(row_data.end_hz, row_data.stop_style))
-        write(HEADER_SENSOR, row_data.sensor)
+        if layout.descriptive:
+            first = 2
+            rows = _row_cells(ws, first, dest - 1, [layout.col(log_layout.START), layout.col(log_layout.STOP), *layout.descriptive])
+            template = log_layout.template_row(layout, rows, row_data.start_hz, row_data.end_hz)
+            if template:
+                for col in layout.descriptive:
+                    value = ws.cell(template, col).value
+                    if log_layout.used(value) and ws.cell(dest, col).value in (None, ""):
+                        ws.cell(dest, col).value = value
+        values = log_layout.row_values(
+            layout,
+            collection=row_data.collection_event,
+            target_class=row_data.target_class,
+            start_hz=row_data.start_hz,
+            end_hz=row_data.end_hz,
+            start_style=row_data.start_style,
+            stop_style=row_data.stop_style,
+            sensor=row_data.sensor,
+            duration_s=row_data.duration_s,
+            recorded_at=row_recorded_at(row_data),
+        )
+        for col, (value, fmt) in values.items():
+            cell = ws.cell(dest, col)
+            cell.value = value
+            if fmt:
+                cell.number_format = fmt
+        headers = _header_map(ws)
         if HEADER_PLAY_END in headers:
             ws.cell(dest, headers[HEADER_PLAY_END]).value = None
         if HEADER_PLAY_TIME in headers:
             ws.cell(dest, headers[HEADER_PLAY_TIME]).value = None
-    _set_iq_cell(ws.cell(dest, headers[HEADER_IQ]), merged, row_data.local_path)
+    _set_iq_cell(ws.cell(dest, iq_col), merged, row_data.local_path)
     _fit_iq_row(ws, dest, merged)
-    if HEADER_PLAY_START in headers:
-        _set_iq_duration_cell(ws.cell(dest, headers[HEADER_PLAY_START]), row_data.duration_s)
-    ws.auto_filter.ref = f"A1:{get_column_letter(columns)}{dest if dest > 1 else _last_used_row(ws, columns)}"
+    play = layout.col(log_layout.PLAY_START)
+    if play and log_layout.DURATION not in layout.columns:
+        _set_iq_duration_cell(ws.cell(dest, play), row_data.duration_s)
+    if ws.tables:
+        _clear_filter_over_tables(ws)
+    else:
+        ws.auto_filter.ref = f"A1:{get_column_letter(columns)}{dest if dest > 1 else _last_used_row(ws, columns)}"
     return dest
+
+
+def row_recorded_at(row_data: ExcelRow):
+    if row_data.recorded_at:
+        from datetime import datetime
+
+        try:
+            return datetime.fromisoformat(row_data.recorded_at)
+        except ValueError:
+            pass
+    names = split_iq_filenames(row_data.filename) or [row_data.filename]
+    starts = [s for s in (log_layout.capture_start_from_name(n) for n in names) if s is not None]
+    return min(starts) if starts else None
 
 
 def workbook_has_iq_filename(path: Path, sheet: str, filename: str) -> bool:
@@ -281,15 +502,10 @@ def workbook_has_iq_filename(path: Path, sheet: str, filename: str) -> bool:
         if sheet not in workbook.sheetnames:
             return False
         ws = workbook[sheet]
-        headers = {}
         first = next(ws.iter_rows(min_row=1, max_row=1, values_only=True), None)
         if not first:
             return False
-        for index, value in enumerate(first, start=1):
-            text = str(value).strip() if value is not None else ""
-            if text:
-                headers[text] = index
-        iq_col = headers.get(HEADER_IQ)
+        iq_col = iq_column(list(first))
         if not iq_col:
             return False
         wanted = {name.casefold() for name in (split_iq_filenames(filename) or [filename]) if name}
