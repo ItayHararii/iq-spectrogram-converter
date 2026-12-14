@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 
 import pytest
-from PySide6.QtCore import QEvent, QPointF, Qt
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
 from PySide6.QtGui import QEnterEvent, QMouseEvent
 
 from crfs_iq_recorder.connection_state import ConnectionState
@@ -68,6 +68,7 @@ def test_the_address_is_underlined_only_while_the_pointer_is_on_it(qapp):
     assert "underline" not in label.styleSheet()
 
     label.set_host("10.100.102.31")
+    label.resize(400, 28)
     assert label.text() == "10.100.102.31"
     assert label.toolTip() == "Open the sensor site"
     assert not label.font().underline()
@@ -75,6 +76,18 @@ def test_the_address_is_underlined_only_while_the_pointer_is_on_it(qapp):
     qapp.processEvents()
     assert label.font().underline()
     assert "underline" in label.styleSheet()
+    past = label.fontMetrics().horizontalAdvance(label.text()) + 30
+    label.mouseMoveEvent(
+        QMouseEvent(
+            QEvent.Type.MouseMove,
+            QPointF(past, 8),
+            QPointF(past, 8),
+            Qt.MouseButton.NoButton,
+            Qt.MouseButton.NoButton,
+            Qt.KeyboardModifier.NoModifier,
+        )
+    )
+    assert not label.font().underline()
     label.leaveEvent(QEvent(QEvent.Type.Leave))
     qapp.processEvents()
     assert not label.font().underline()
@@ -96,6 +109,12 @@ def test_clicking_the_address_opens_the_site_from_the_main_window(qapp, monkeypa
         window._conn.http_password = "secret-pass"
         window._sync_connection_label()
         assert window.conn_label.text() == "10.100.102.31"
+        window.resize(1600, 800)
+        window.show()
+        qapp.processEvents()
+        assert abs(window.conn_label.width() - window.model_value.width()) <= 4
+        gap = window.model_value.mapTo(window, QPoint(0, 0)).x() - window.conn_label.mapTo(window, QPoint(0, 0)).x()
+        assert gap > window.conn_label.fontMetrics().horizontalAdvance(window.conn_label.text()) + 40
         window.conn_label.setGeometry(0, 0, 200, 30)
         window.conn_label.mouseReleaseEvent(
             QMouseEvent(

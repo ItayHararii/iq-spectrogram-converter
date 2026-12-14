@@ -12,6 +12,8 @@ On a PC with Python, double-click `build_exe.bat`. Copy `dist\CRFS_IQ_Recorder.e
 
 The EXE is not stored in Git. Each version is tagged and the EXE is attached to the matching GitHub Release (keep older releases for rollback).
 
+**1.23.6:** the sensor header columns line up again. Click the address itself to open the site.
+
 **1.23.5:** click the sensor address to open its site. The saved HTTP sign-in is used.
 
 **1.23.4:** shorter Settings and activity wording.

@@ -17,7 +17,7 @@ from urllib.parse import urlparse
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QEnterEvent, QMouseEvent
-from PySide6.QtWidgets import QLabel, QSizePolicy
+from PySide6.QtWidgets import QLabel
 
 from .connection_state import ConnectionState
 from .validation import ValidationError, parse_connection
@@ -164,35 +164,31 @@ class SensorAddressLabel(QLabel):
     def __init__(self, parent=None) -> None:
         super().__init__("—", parent)
         self.setObjectName("sensorFactValue")
-        self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.setMouseTracking(True)
         self._host = ""
         self._set_underline(False)
 
     def set_host(self, host: str) -> None:
         self._host = (host or "").strip()
         self.setText(self._host or "not set")
-        link = bool(self._host)
-        self.setCursor(Qt.CursorShape.PointingHandCursor if link else Qt.CursorShape.ArrowCursor)
-        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if link else Qt.FocusPolicy.NoFocus)
-        self.setToolTip("Open the sensor site" if link else "")
-        if not link:
-            self._set_underline(False)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if self._host else Qt.FocusPolicy.NoFocus)
+        self.setToolTip("Open the sensor site" if self._host else "")
+        self._set_hot(False)
 
     def enterEvent(self, event: QEnterEvent) -> None:  # noqa: N802
-        if self._host:
-            self._set_underline(True)
+        self._set_hot(self._over_text(event.position()))
         super().enterEvent(event)
 
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        self._set_hot(self._over_text(event.position()))
+        super().mouseMoveEvent(event)
+
     def leaveEvent(self, event: QEvent) -> None:  # noqa: N802
-        self._set_underline(False)
+        self._set_hot(False)
         super().leaveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:  # noqa: N802
-        if (
-            self._host
-            and event.button() == Qt.MouseButton.LeftButton
-            and self.rect().contains(event.position().toPoint())
-        ):
+        if self._over_text(event.position()) and event.button() == Qt.MouseButton.LeftButton:
             self.activated.emit()
         super().mouseReleaseEvent(event)
 
@@ -201,6 +197,15 @@ class SensorAddressLabel(QLabel):
             self.activated.emit()
             return
         super().keyPressEvent(event)
+
+    def _over_text(self, pos: QPointF) -> bool:
+        if not self._host:
+            return False
+        return 0 <= pos.x() <= self.fontMetrics().horizontalAdvance(self.text()) and 0 <= pos.y() <= self.height()
+
+    def _set_hot(self, on: bool) -> None:
+        self._set_underline(on and bool(self._host))
+        self.setCursor(Qt.CursorShape.PointingHandCursor if on and self._host else Qt.CursorShape.ArrowCursor)
 
     def _set_underline(self, on: bool) -> None:
         font = self.font()
