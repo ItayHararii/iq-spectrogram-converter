@@ -12,6 +12,8 @@ On a PC with Python, double-click `build_exe.bat`. Copy `dist\CRFS_IQ_Recorder.e
 
 The EXE is not stored in Git. Each version is tagged and the EXE is attached to the matching GitHub Release (keep older releases for rollback).
 
+**1.23.1:** the sensor write-out cap never exceeds 45 % of the sensor's memory (1.5 GiB when unknown): min(max(1 GiB, next capture), that share).
+
 **1.23.0:** Excel Collection records back to back like Manual Recording; listing, downloads and checks continue in the background (one download while recording, two when idle), and the next request waits only while the sensor has more than about two captures still to write out.
 
 **1.22.0:** faster Excel Collection rows: the sensor write-out wait overlaps the download, allows about one capture still buffered, and the re-listing settle is 2 s instead of 5 s.

@@ -168,11 +168,23 @@ IDLE_RETRIES = 3
 # previous capture is confirmed, the sensor is idle and the wait has passed. Listing, download and
 # checks of confirmed captures continue in the background, in plan order, with at most
 # MAX_DOWNLOADS_WHILE_CAPTURING download reading the stick while captures continue (MAX_DOWNLOADS
-# when idle). The only storage guard is a cap: the next request waits (polled, capped by
-# STORAGE_SETTLE_MAX_S) while more than max(STORAGE_BACKLOG_CAP, 2 x the next capture's estimated
-# size) is still to be written out, so the sensor's RAM never holds more than ~two captures.
+# when idle). The only storage guard is a cap (storage_backlog_cap): the next request waits (polled,
+# capped by STORAGE_SETTLE_MAX_S) while more than
+#   min(max(STORAGE_BACKLOG_CAP, the next capture's estimated size), safe share of the sensor's RAM)
+# is still to be written out. The safe share is SENSOR_SAFE_BACKLOG_FRACTION of MemTotal, or
+# SENSOR_SAFE_BACKLOG when the sensor does not report it. A capture larger than the cap waits only
+# until the backlog is under the cap, never until it is under the capture's size, so it cannot
+# deadlock (1.23.0 allowed 2 x the capture, which exceeds the RAM at 125 MS/s, 5 s = 2.3 GB).
 # The download's remote SHA-256 reads the stick too and stays inside the download (same SSH session).
 STORAGE_BACKLOG_CAP = 1024 * 1024 * 1024
+SENSOR_SAFE_BACKLOG = 1536 * 1024 * 1024
+SENSOR_SAFE_BACKLOG_FRACTION = 0.45
+
+
+def storage_backlog_cap(next_capture_bytes: int, mem_total_bytes: int | None = None) -> int:
+    """Bytes the sensor may still have to write out when the next request is sent (see above)."""
+    safe = int(mem_total_bytes * SENSOR_SAFE_BACKLOG_FRACTION) if mem_total_bytes else SENSOR_SAFE_BACKLOG
+    return min(max(STORAGE_BACKLOG_CAP, int(next_capture_bytes or 0)), safe)
 STORAGE_SETTLE_MAX_S = 180.0
 STORAGE_SETTLE_POLL_S = 2.0
 # A gap between two ticks longer than this means the computer slept or the
@@ -1170,7 +1182,7 @@ class CellularRunner(QObject):
             return
         if not self._storage_settled and not self._storage_settle_pending:
             # Its result starts the next task; listings and downloads go on in the background.
-            self._begin_storage_settle(max(STORAGE_BACKLOG_CAP, 2 * int(planned.estimated_bytes or 0)))
+            self._begin_storage_settle(int(planned.estimated_bytes or 0))
             return
         if not self._storage_settled:
             return
@@ -1237,8 +1249,8 @@ class CellularRunner(QObject):
             browsing = 0
         return len(names - self._downloads_refused) + browsing
 
-    def _begin_storage_settle(self, limit: int = STORAGE_BACKLOG_CAP) -> None:
-        """On a worker: wait (bounded) until at most ``limit`` bytes are left for the sensor to write out, then request."""
+    def _begin_storage_settle(self, next_capture_bytes: int = 0) -> None:
+        """On a worker: wait (bounded) until at most storage_backlog_cap() bytes are left for the sensor to write out, then request."""
         if self._storage_settle_pending or self.session is None:
             return
         conn = getattr(self.host, "_conn", None)
@@ -1257,9 +1269,12 @@ class CellularRunner(QObject):
             started = time.monotonic()
             first: int | None = None
             last: int | None = None
+            limit = storage_backlog_cap(next_capture_bytes)
             browser = None
             try:
                 browser = _open_browser(conn, cancel=cancel)
+                reader = getattr(browser, "memory_total_bytes", None)
+                limit = storage_backlog_cap(next_capture_bytes, reader() if reader is not None else None)
                 while True:
                     last = browser.pending_writeback_bytes()
                     first = last if first is None else first
@@ -1268,14 +1283,14 @@ class CellularRunner(QObject):
                     if cancel.wait(STORAGE_SETTLE_POLL_S):
                         break
             except Exception as exc:  # noqa: BLE001 - not readable: the request goes ahead
-                return {"error": f"{type(exc).__name__}: {exc}", "waited_s": time.monotonic() - started, "first": first, "last": None}
+                return {"error": f"{type(exc).__name__}: {exc}", "waited_s": time.monotonic() - started, "first": first, "last": None, "limit": limit}
             finally:
                 if browser is not None:
                     try:
                         browser.close()
                     except Exception:  # noqa: BLE001
                         pass
-            return {"waited_s": time.monotonic() - started, "first": first, "last": last}
+            return {"waited_s": time.monotonic() - started, "first": first, "last": last, "limit": limit}
 
         def apply(result) -> None:
             self._storage_settle_pending = False
@@ -1284,6 +1299,7 @@ class CellularRunner(QObject):
             result = result if isinstance(result, dict) else {}
             waited = float(result.get("waited_s") or 0.0)
             last = result.get("last")
+            limit = int(result.get("limit") or storage_backlog_cap(next_capture_bytes))
             diag(
                 "sensor_storage_settle",
                 waited_s=round(waited, 1),

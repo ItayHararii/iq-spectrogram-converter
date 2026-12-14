@@ -14,7 +14,7 @@ import pytest
 import crfs_iq_recorder.cellular_runner as cr
 from crfs_iq_recorder.cellular_runner import DL_PENDING, S_PAUSED, S_RUNNING, S_WAITING, T_SUBMITTING
 from crfs_iq_recorder.cellular_scheduler import MODE_NOW, Schedule
-from crfs_iq_recorder.sftp_client import DemoSftpBrowser, SftpBrowser, parse_writeback_bytes
+from crfs_iq_recorder.sftp_client import DemoSftpBrowser, SftpBrowser, parse_mem_total_bytes, parse_writeback_bytes
 from operator_rules import problems
 from test_cellular_runner import FakeHost, _plan, _pump, _runner, _settings, qapp  # noqa: F401 - fixture
 
@@ -93,6 +93,9 @@ def test_meminfo_dirty_and_writeback_are_added_in_bytes():
     assert parse_writeback_bytes("") is None
     assert SftpBrowser().pending_writeback_bytes() is None, "a connection that cannot tell says so"
     assert DemoSftpBrowser().pending_writeback_bytes() == 0
+    assert parse_mem_total_bytes("MemTotal:        3932160 kB\nDirty: 1 kB\n") == 3932160 * 1024
+    assert parse_mem_total_bytes("Dirty: 1 kB\n") is None
+    assert SftpBrowser().memory_total_bytes() is None
 
 
 def test_the_next_capture_starts_while_the_previous_download_is_still_running(qapp, tmp_path, monkeypatch):  # noqa: F811
@@ -217,6 +220,7 @@ def test_a_storage_wait_cut_short_by_closing_sends_nothing(qapp, tmp_path, monke
 
 def test_constants_cap_the_backlog_at_about_two_captures():
     assert cr.STORAGE_BACKLOG_CAP == 1024 * MB
+    assert cr.SENSOR_SAFE_BACKLOG == 1536 * MB and cr.SENSOR_SAFE_BACKLOG_FRACTION == 0.45
     assert not hasattr(cr, "STORAGE_BACKLOG_LIMIT")
     assert cr.FINALIZE_SETTLE_S == 2.0 and cr.FINALIZE_POLLS == 3
     assert cr.STORAGE_SETTLE_MAX_S == 180.0
@@ -232,19 +236,62 @@ def test_a_backlog_under_the_cap_does_not_wait(qapp, tmp_path, monkeypatch):  # 
     assert not [m for m in logs if "storage" in m], logs
 
 
-def test_the_cap_grows_to_two_of_the_next_captures(qapp, tmp_path, monkeypatch):  # noqa: F811
+def test_the_cap_is_bounded_by_the_sensors_memory():
+    ram = int(3.9 * 1024 * MB)
+    big = int(2.3 * 1024 * MB)
+    cap = cr.storage_backlog_cap(big, ram)
+    assert cap <= int(1.9 * 1024 * MB) and cap < big, "a 2.3 GB capture on a 3.9 GB sensor"
+    assert cr.storage_backlog_cap(300 * MB, ram) == 1024 * MB, "a small capture: 1 GiB"
+    assert cr.storage_backlog_cap(300 * MB, None) == 1024 * MB
+    assert cr.storage_backlog_cap(big, None) == cr.SENSOR_SAFE_BACKLOG == 1536 * MB, "no MemTotal: the constant"
+    assert cr.storage_backlog_cap(1200 * MB, None) == 1200 * MB, "between 1 GiB and the safe share: one capture"
+
+
+class _SensorBrowser(_Browser):
+    def __init__(self, readings, mem_total):
+        super().__init__(readings)
+        self.mem_total = mem_total
+
+    def memory_total_bytes(self):
+        return self.mem_total
+
+
+def _big_capture_runner(app, tmp_path, monkeypatch, browser):
     import dataclasses
 
+    jobs = []
     monkeypatch.setattr(cr, "STORAGE_SETTLE_POLL_S", 0.01)
-    monkeypatch.setattr(cr, "STORAGE_SETTLE_MAX_S", 0.05)
-    monkeypatch.setattr("crfs_iq_recorder.sftp_window._open_browser", lambda *_a, **_k: _Browser([1500 * MB]))
-    host, runner, logs = _waiting_runner(qapp, tmp_path)
+    monkeypatch.setattr("crfs_iq_recorder.sftp_window._open_browser", lambda *_a, **_k: browser)
+    host, runner, logs = _waiting_runner(app, tmp_path)
     host._conn.demo = False
+    host._start_job = lambda work, apply: jobs.append((work, apply))
     plan = runner.session.plan
-    plan.tasks[:] = [dataclasses.replace(t, estimated_bytes=800 * MB) for t in plan.tasks]
+    plan.tasks[:] = [dataclasses.replace(t, estimated_bytes=int(2.3 * 1024 * MB)) for t in plan.tasks]
     runner._tick()
+    assert len(jobs) == 1 and len(host.requests) == 1
+    return host, runner, logs, jobs[0]
+
+
+def test_a_big_capture_on_a_small_sensor_blocks_at_2_gb(qapp, tmp_path, monkeypatch):  # noqa: F811
+    browser = _SensorBrowser([2048 * MB, 1900 * MB, 1700 * MB], mem_total=int(3.9 * 1024 * MB))
+    host, runner, logs, (work, apply) = _big_capture_runner(qapp, tmp_path, monkeypatch, browser)
+    result = work()
+    assert result["limit"] <= int(1.9 * 1024 * MB)
+    assert result["last"] == 1700 * MB and browser.readings == [1700 * MB], "2 GB backlog waited for"
+    apply(result)
     assert len(host.requests) == 2
-    assert not [m for m in logs if "storage" in m], "1500 MB is under two 800 MB captures"
+    assert any(m.startswith("Waited ") for m in logs)
+
+
+def test_a_capture_larger_than_the_cap_never_deadlocks(qapp, tmp_path, monkeypatch):  # noqa: F811
+    # 2.3 GB capture, cap 1.5 GiB (no MemTotal): it waits for the backlog to go under the cap, not under 2.3 GB.
+    browser = _Browser([1400 * MB])
+    host, runner, logs, (work, apply) = _big_capture_runner(qapp, tmp_path, monkeypatch, browser)
+    result = work()
+    assert result["limit"] == cr.SENSOR_SAFE_BACKLOG and result["waited_s"] < 1.0
+    apply(result)
+    assert len(host.requests) == 2
+    assert not [m for m in logs if "storage" in m]
 
 
 def test_a_backlog_over_the_cap_blocks_until_it_drains(qapp, tmp_path, monkeypatch):  # noqa: F811

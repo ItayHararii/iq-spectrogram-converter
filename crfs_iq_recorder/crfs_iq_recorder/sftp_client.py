@@ -174,6 +174,21 @@ class SftpBrowser:
         """Bytes the sensor's Linux still has to write to its disks (Dirty + Writeback), None when unknown."""
         return None
 
+    def memory_total_bytes(self) -> int | None:
+        """The sensor's MemTotal in bytes, None when unknown."""
+        return None
+
+
+def parse_mem_total_bytes(meminfo_text: str) -> int | None:
+    """MemTotal from /proc/meminfo text (kB), None when the line is missing."""
+    for line in (meminfo_text or "").splitlines():
+        key, _, rest = line.partition(":")
+        fields = rest.split()
+        if key.strip() == "MemTotal" and fields and fields[0].isdigit():
+            unit = fields[1].casefold() if len(fields) > 1 else "kb"
+            return int(fields[0]) * (1024 if unit == "kb" else 1)
+    return None
+
 
 def parse_writeback_bytes(meminfo_text: str) -> int | None:
     """Dirty + Writeback from /proc/meminfo text (kB lines), None when neither line is there."""
@@ -572,6 +587,14 @@ class ParamikoSftpBrowser(SftpBrowser):
             _stdin, stdout, _stderr = self._client.exec_command("grep -E '^(Dirty|Writeback):' /proc/meminfo", timeout=10)
             return parse_writeback_bytes(stdout.read().decode("utf-8", errors="replace"))
         except Exception:  # noqa: BLE001 - unknown, never a failed recording
+            return None
+
+    def memory_total_bytes(self) -> int | None:
+        """Read-only: MemTotal from `/proc/meminfo` over this SSH session."""
+        try:
+            _stdin, stdout, _stderr = self._client.exec_command("grep -E '^MemTotal:' /proc/meminfo", timeout=10)
+            return parse_mem_total_bytes(stdout.read().decode("utf-8", errors="replace"))
+        except Exception:  # noqa: BLE001 - unknown: the conservative constant applies
             return None
 
     def storage_usage(self, path: str):
